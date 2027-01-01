@@ -192,6 +192,18 @@ impl<T: Real> Pipe<T> {
         }
     }
 
+    /// Heat (J) set free in the gas, as much in every litre of it, but for
+    /// what is as hot already as a flame gets: comes in with the next
+    /// `correct`.
+    pub fn warm(&mut self, heat: f64) {
+        let each = T::of(heat / self.volume());
+        for i in 1..=self.n {
+            let gas = Gas::mix(self.y[i]);
+            let most = self.rho[i] * (gas.energy(T::of(2500.0)) - gas.energy(self.t[i]));
+            self.energy[i] = self.energy[i] + each.min(most).max(T::of(0.0));
+        }
+    }
+
     /// What goes out through an end in this step.
     pub fn end(&mut self, side: Side, flux: Flux) {
         self.ends[side as usize] = flux;

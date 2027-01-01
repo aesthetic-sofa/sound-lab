@@ -45,15 +45,28 @@ impl Eddies {
         Self { dice: Dice::new(seed), slow: 0.0 }
     }
 
-    /// The next, `dt` on: eddies of a stream at `speed` (m/s), `width` (m)
-    /// across, pass at a quarter of speed over width.
+    /// The next, `dt` on, of a stream at `speed` (m/s), `width` (m) across.
     #[inline(always)]
     pub fn next(&mut self, speed: f64, width: f64, dt: f64) -> f64 {
-        let h = (std::f64::consts::PI * 0.25 * speed.abs() / width * dt).clamp(1e-5, 0.5);
+        self.under(pace(speed, width), dt, 0.5)
+    }
+
+    /// The next, `dt` on, of noise under a `frequency` (Hz): white from
+    /// `most` of what a step can tell.
+    #[inline(always)]
+    pub fn under(&mut self, frequency: f64, dt: f64, most: f64) -> f64 {
+        let h = (std::f64::consts::PI * frequency * dt).clamp(1e-5, most);
         let keeps = (1.0 - h) / (1.0 + h);
         self.slow = keeps * self.slow + (1.0 - keeps * keeps).sqrt() * self.dice.normal();
         self.slow
     }
+}
+
+/// How often (Hz) the eddies pass of a stream at `speed` (m/s), `width`
+/// (m) across.
+#[inline(always)]
+pub fn pace(speed: f64, width: f64) -> f64 {
+    0.25 * speed.abs() / width
 }
 
 #[cfg(test)]

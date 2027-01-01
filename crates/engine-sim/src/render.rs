@@ -21,17 +21,21 @@ use std::sync::{mpsc, Mutex};
 #[derive(Clone, Debug, Default)]
 pub struct Course {
     pub points: Vec<(f64, f64, f64)>,
+    /// The pedals are what the engine itself was asked for, and not the
+    /// driver's: with the driver's up it may work all the same, to charge
+    /// the battery, or not.
+    pub told: bool,
 }
 
 impl Course {
     pub fn steady(rpm: f64, pedal: f64, seconds: f64) -> Self {
-        Self { points: vec![(0.0, rpm, pedal), (seconds, rpm, pedal)] }
+        Self { points: vec![(0.0, rpm, pedal), (seconds, rpm, pedal)], told: false }
     }
 
     /// From one speed to another and back, pedal down, then up.
     pub fn sweep(from: f64, to: f64, seconds: f64) -> Self {
         let (up, turn) = (0.6 * seconds, 0.05);
-        Self { points: vec![(0.0, from, 1.0), (up, to, 1.0), (up + turn, to, 0.0), (seconds, from, 0.0)] }
+        Self { points: vec![(0.0, from, 1.0), (up, to, 1.0), (up + turn, to, 0.0), (seconds, from, 0.0)], told: false }
     }
 
     /// Flat out through the gears and off the pedal at the end. Each gear
@@ -71,17 +75,23 @@ impl Course {
         }
         points.push((t + 0.05, top, 0.0));
         points.push((t + 2.5, 0.55 * top, 0.0));
-        Self { points }
+        Self { points, told: false }
     }
 
     /// Read a table whose columns are the time (s), the speed (rpm) and the
-    /// pedal (0 to 100), under a line that names them; whatever else it has
-    /// is left. The laps of the sound pipeline are such tables.
+    /// pedal (0 to 100), under a line that names them. If it has the
+    /// engine's own `torque` and the most it could give there (`max_torque`)
+    /// too, its share of that stands for the pedal, from the least of the lap
+    /// (driven, burning nothing) up. Whatever else it has is left. The laps of
+    /// the sound pipeline are such tables.
     pub fn read(text: &str) -> Result<Self, String> {
         let mut points: Vec<(f64, f64, f64)> = Vec::new();
+        let named = |name: &str| text.lines().next().and_then(|l| l.split(',').position(|v| v.trim() == name));
+        let own = named("torque").zip(named("max_torque"));
+        let mut torques: Vec<(f64, f64)> = Vec::new();
         for (k, line) in text.lines().enumerate().skip(1).filter(|l| !l.1.trim().is_empty()) {
-            let v: Vec<f64> = line.split(',').take(3).map(|v| v.trim().parse().unwrap_or(f64::NAN)).collect();
-            let [t, rpm, pedal] = v[..] else { return Err(format!("line {}: not a time, a speed and a pedal", k + 1)) };
+            let v: Vec<f64> = line.split(',').map(|v| v.trim().parse().unwrap_or(f64::NAN)).collect();
+            let [t, rpm, pedal, ..] = v[..] else { return Err(format!("line {}: not a time, a speed and a pedal", k + 1)) };
             if !(t.is_finite() && rpm.is_finite() && pedal.is_finite()) {
                 continue;
             }
@@ -89,10 +99,16 @@ impl Course {
                 return Err(format!("line {}: the time does not go on", k + 1));
             }
             points.push((t, rpm, (0.01 * pedal).clamp(0.0, 1.0)));
+            torques.extend(own.and_then(|(is, most)| Some((*v.get(is)?, *v.get(most)?))));
         }
         let first = points.first().ok_or("no times in it")?.0;
         points.iter_mut().for_each(|p| p.0 -= first);
-        Ok(Self { points })
+        let least = torques.iter().map(|t| t.0).fold(0.0, f64::min);
+        let told = torques.len() == points.len() && torques.iter().all(|t| t.0.is_finite() && t.1 > least);
+        if told {
+            points.iter_mut().zip(&torques).for_each(|(p, t)| p.2 = ((t.0 - least) / (t.1 - least)).clamp(0.0, 1.0));
+        }
+        Ok(Self { points, told })
     }
 
     pub fn seconds(&self) -> f64 {
@@ -112,7 +128,17 @@ impl Course {
         let mut points = vec![at(from)];
         points.extend(self.points.iter().filter(|p| p.0 > from && p.0 < to).map(|p| (p.0 - from, p.1, p.2)));
         points.push(at(to));
-        Self { points }
+        Self { points, told: self.told }
+    }
+
+    /// The engine as it is to be run along it: one told what it is asked for
+    /// does nothing more of its own with the pedal up.
+    pub fn engine(&self, spec: &Spec) -> Spec {
+        let mut spec = spec.clone();
+        if self.told {
+            spec.running.charge = 0.0;
+        }
+        spec
     }
 }
 
@@ -126,6 +152,7 @@ const SEAM: usize = 1;
 /// Run the engine along a course, `every` steps a sample. Nothing, if it
 /// was stopped.
 pub fn run(spec: &Spec, course: &Course, every: usize, progress: &Progress) -> Option<Take> {
+    let spec = &course.engine(spec);
     let beats = ((course.seconds() * RATE) as usize / BEAT).max(1);
     let pieces = beats.div_ceil(PIECE);
     progress.of.store(pieces, Ordering::Relaxed);
@@ -145,12 +172,15 @@ pub fn run(spec: &Spec, course: &Course, every: usize, progress: &Progress) -> O
             ahead.run((0.8 * RATE) as usize, first, &mut Take::default());
             ahead.hasten(false);
             for piece in 0..pieces {
-                // (The first sets out from where it is; the others early.)
+                // (Each sets out early, the first before the course begins.)
                 let from = (piece * PIECE).saturating_sub(EARLY);
                 let mut left = Engine::<f32>::new(spec, 1, 1);
                 left.follow(&ahead);
                 if stopped() || give.send((piece, left)).is_err() {
                     break;
+                }
+                if piece == 0 {
+                    ahead.run(EARLY * BEAT, first, &mut Take::default());
                 }
                 if piece + 1 < pieces {
                     for b in from..(piece + 1) * PIECE - EARLY {
@@ -168,9 +198,13 @@ pub fn run(spec: &Spec, course: &Course, every: usize, progress: &Progress) -> O
                     if stopped() {
                         continue;
                     }
-                    let mut e = Engine::<f64>::new(spec, every, 1);
+                    // (Turbulence of its own: the same again every half second would be heard.)
+                    let mut e = Engine::<f64>::new(spec, every, 1 + piece as u64);
                     e.follow(&left);
                     let (from, to) = (piece * PIECE, ((piece + 1) * PIECE + SEAM).min(beats));
+                    if piece == 0 {
+                        e.run(EARLY * BEAT, wanted(0), &mut Take::default());
+                    }
                     go(&mut e, from.saturating_sub(EARLY), from, &mut Take::default());
                     let mut take = Take::default();
                     go(&mut e, from, to, &mut take);
@@ -194,7 +228,8 @@ pub fn run(spec: &Spec, course: &Course, every: usize, progress: &Progress) -> O
 
 /// What each microphone hears of a take (Pa).
 pub fn heard(spec: &Spec, mics: &[Mic], take: &Take) -> Vec<Vec<f32>> {
-    each(mics, hands(), |m| Listener::new(spec, m, 1).hear(take, 0))
+    let mics: Vec<(u64, &Mic)> = (1..).zip(mics).collect();
+    each(&mics, hands(), |(k, m)| Listener::new(spec, m, *k, take.every).hear(take, 0))
 }
 
 #[cfg(test)]
@@ -204,13 +239,13 @@ mod tests {
     #[test]
     fn pieces_make_the_same_run_as_one_thread() {
         let spec = Spec::read("name = a\n[layout]\nfires = 0 240 480\n[block]\nbore = 80\nstroke = 60\n[uneven]\nstrength = 0\ntiming = 0\nlength = 0\n[noise]\nvalves = 0\nintake = 0\n[running]\nlimit = 9000").expect("an engine");
-        let course = Course { points: vec![(0.0, 4000.0, 1.0), (1.25, 7000.0, 1.0)] };
+        let course = Course { points: vec![(0.0, 4000.0, 1.0), (1.25, 7000.0, 1.0)], told: false };
         let take = run(&spec, &course, 2, &Progress::default()).expect("not stopped");
         assert!((take.len() as f64 - 1.25 * RATE).abs() <= BEAT as f64, "{}", take.len());
         // One engine all the way.
         let mut e = Engine::<f64>::new(&spec, 2, 1);
         e.set(course.at(0.0));
-        e.run((0.8 * RATE) as usize, course.at(0.0), &mut Take::default());
+        e.run((0.8 * RATE) as usize + EARLY * BEAT, course.at(0.0), &mut Take::default());
         let mut one = Take::default();
         for b in 0..take.len() / BEAT {
             e.run(BEAT, course.at((b + 1) as f64 * BEAT as f64 / RATE), &mut one);
@@ -241,5 +276,19 @@ mod tests {
         let p = c.part(0.5, 2.0);
         assert!((p.seconds() - 1.5).abs() < 1e-12 && (p.at(0.0).rpm - 5500.0).abs() < 1e-9 && (p.at(1.5).rpm - 7000.0).abs() < 1e-9);
         assert!(Course::read("t,rpm,throttle\n").is_err());
+    }
+
+    #[test]
+    fn a_lap_with_the_engine_s_own_torque_is_followed_by_it() {
+        let lap = "t,rpm,throttle,brake,gear,torque,max_torque\n0,9000,100,0,5,300,300\n1,9000,0,0,5,100,300\n2,9000,0,1,5,-100,300\n";
+        let c = Course::read(lap).expect("a lap");
+        assert!(c.told);
+        assert_eq!(c.points.iter().map(|p| p.2).collect::<Vec<_>>(), [1.0, 0.5, 0.0]);
+        // (And does nothing of its own beyond it.)
+        let mut spec = Spec::read("name = a\n[layout]\nfires = 0 360\n[block]\nbore = 80\nstroke = 60\n[running]\nidle = 2000\nlimit = 12000").expect("an engine");
+        spec.running.charge = 30.0;
+        assert_eq!((c.engine(&spec).running.charge, c.part(0.5, 1.5).told), (0.0, true));
+        let c = Course::read("t,rpm,throttle\n0,9000,100\n1,9000,20\n").expect("a lap");
+        assert!(!c.told && c.points[1].2 == 0.2 && c.engine(&spec).running.charge == 30.0);
     }
 }

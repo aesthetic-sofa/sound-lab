@@ -131,8 +131,8 @@ spec! {
         branch = 250.0, "mm", 40.0 to 1500.0, "length of the wastegate's pipe: shut, it is a dead end on the tailpipe";
         popoff = 1.0, "", 0.0 to 1.0, "1: a pop-off valve keeps the compressor from surging; 0: none, and it flutters off the pedal";
         cooled = 325.0, "K", 280.0 to 450.0, "charge temperature after the cooler";
-        volute = 250.0, "mm", 20.0 to 600.0, "length of the turbine's scroll, which narrows to its nozzles";
-        stator = 0.15, "l", 0.01 to 2.0, "room between the turbine's nozzles and its wheel: smooths what is over some 1000 Hz";
+        volute = 120.0, "mm", 20.0 to 600.0, "how far the gas goes in the turbine's scroll, which narrows to its nozzles: half its length";
+        stator = 0.04, "l", 0.01 to 2.0, "room between the turbine's nozzles and its wheel: the larger, the duller";
         charge = 1200.0, "mm", 100.0 to 5000.0, "length of the pipe from the compressor to the plenum";
     }
     plenum: Plenum, "Plenum and air inlet" {
@@ -156,37 +156,50 @@ spec! {
         peaked = 1.7, "", 0.5 to 4.0, "Wiebe's exponent: how late within that it is fastest";
         idle = 5.0, "%", 0.0 to 40.0, "share of full load's fuel with the pedal up, over the idling speed";
         firing = 0.0, "", 0.0 to 16.0, "how many cylinders share that fuel, the rest unfired (0: all do)";
+        late = 0.0, "deg", 0.0 to 70.0, "how much later it burns with the pedal up: late is loud in the exhaust and weak on the pistons";
+        misses = 0.0, "%", 0.0 to 50.0, "how many of the firings with the pedal up do not light";
     }
     uneven: Uneven, "From one cycle to the next" {
-        strength = 1.5, "%", 0.0 to 20.0, "how much a cycle's heat varies";
-        timing = 1.2, "deg", 0.0 to 10.0, "how much its middle moves";
-        length = 5.0, "%", 0.0 to 40.0, "how much its length varies";
+        strength = 5.0, "%", 0.0 to 20.0, "how much a cycle's heat varies";
+        timing = 2.0, "deg", 0.0 to 10.0, "how much its middle moves";
+        length = 7.0, "%", 0.0 to 40.0, "how much its length varies";
         idle = 3.0, "", 1.0 to 10.0, "all three this many times larger with no load";
         keeps = 0.2, "", -0.5 to 0.9, "how much of a cycle's own is left in the next";
     }
     noise: Noise, "Noise of the flow" {
-        valves = 0.02, "", 0.0 to 0.4, "turbulence of the flow through the exhaust valves";
-        intake = 0.015, "", 0.0 to 0.4, "turbulence of the flow through the intake valves";
+        valves = 0.12, "", 0.0 to 0.4, "turbulence of the flow through the exhaust valves: the fuzz on each pulse";
+        intake = 0.12, "", 0.0 to 0.4, "turbulence of the flow through the intake valves";
         jet = 1.0, "", 0.0 to 10.0, "the exhaust jet's noise against Lighthill's rule";
         inlet = 1.0, "", 0.0 to 10.0, "the air's noise at the inlet's mouth";
-        turbine = 0.01, "", 0.0 to 0.4, "turbulence of the flow through the turbine";
+        turbine = 0.08, "", 0.0 to 0.4, "turbulence of the flow through the turbine";
+        mouth = 0.03, "", 0.0 to 0.3, "turbulence the stream carries out of the tailpipe: the roar under the notes";
+        airbox = 0.02, "", 0.0 to 0.3, "turbulence of the air the inlet draws in";
+    }
+    bangs: Bangs, "Bangs in the exhaust" {
+        chance = 60.0, "%", 0.0 to 100.0, "how many of the charges that did not light go off in the hot exhaust";
+        share = 10.0, "%", 0.0 to 100.0, "how much of such a charge's fuel is left to do so";
+        lasts = 0.7, "ms", 0.1 to 5.0, "how long one takes";
+        cools = 0.5, "s", 0.05 to 10.0, "how long after the pedal is up the exhaust stays hot enough";
     }
     structure: Structure, "Sound through the engine's structure" {
         level = 105.0, "dB", 60.0 to 130.0, "at a metre, at full load and the most revs";
         from = 800.0, "Hz", 50.0 to 3000.0, "the structure passes little under this";
-        to = 3500.0, "Hz", 500.0 to 12000.0, "nor over this";
+        to = 4500.0, "Hz", 500.0 to 12000.0, "nor over this";
         ring = 8.0, "", 1.0 to 40.0, "how long its resonances ring";
-        valves = 0.3, "", 0.0 to 2.0, "the valves' seating against the burning";
+        valves = 0.5, "", 0.0 to 2.0, "the valves' seating against the burning";
+        rough = 0.6, "", 0.0 to 3.0, "noise of the flame against the blows that drive it";
+        gears = 0.3, "", 0.0 to 2.0, "noise of the gears, chains and bearings at the most revs, whatever the load, against the burning";
     }
     whine: Whine, "Turbocharger's whine" {
-        compressor = 103.0, "dB", 30.0 to 130.0, "the compressor's tones at a metre from the inlet, at full speed";
-        rush = 95.0, "dB", 30.0 to 130.0, "its rush of air, likewise";
+        compressor = 95.0, "dB", 30.0 to 130.0, "the compressor's tones at a metre from the inlet, at full speed";
+        rush = 92.0, "dB", 30.0 to 130.0, "its rush of air, likewise";
         turbine = 90.0, "dB", 30.0 to 130.0, "the turbine's tones at a metre from the tailpipe, at full speed";
     }
     running: Running, "Speeds" {
         idle = 4000.0, "rpm", 500.0 to 6000.0, "idling speed";
         limit = 13000.0, "rpm", 3000.0 to 22000.0, "the limiter cuts in here";
         charge = 0.0, "%", 0.0 to 100.0, "pedal the engine keeps over its idling speed when the driver's is up, to charge a battery (0: none)";
+        blip = 0.0, "%", 0.0 to 100.0, "pedal the engine gives itself at a downshift, to match the speeds";
         inertia = 0.02, "kg m2", 0.003 to 0.5, "crank, clutch and what turns with them out of gear";
     }
     place: Place, "Where the sound comes out (from the rear axle's middle on the ground)" {

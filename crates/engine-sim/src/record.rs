@@ -16,8 +16,10 @@ pub struct Plan {
     /// The speeds (rpm), the pedal (0 to 1) at each, rising.
     pub speeds: Vec<f64>,
     pub pedals: Vec<f64>,
-    /// Whole cycles of each.
+    /// Whole cycles of each, and as many as so many seconds hold where
+    /// that is more (to 60): what is chance from cycle to cycle needs many.
     pub cycles: usize,
+    pub seconds: f64,
     /// The engine's steps a sample.
     pub every: usize,
 }
@@ -30,7 +32,7 @@ impl Plan {
         let from = 0.9 * spec.running.idle;
         let first = ((from / 3000.0).ln() / 0.02).floor() as i64;
         let speeds = (first..).map(|k| 3000.0 * (0.02 * (k as f64 + 0.5)).exp()).take_while(|v| *v <= 1.01 * spec.running.limit).collect();
-        Self { speeds, pedals: vec![0.0, 0.5, 1.0], cycles: 24, every }
+        Self { speeds, pedals: vec![0.0, 0.5, 1.0], cycles: 24, seconds: 0.5, every }
     }
 }
 
@@ -70,7 +72,7 @@ pub fn stretch(spec: &Spec, mics: &[Mic], want: Want, cycles: usize, every: usiz
     let before = (3.0 * cycle * RATE).max(2400.0) as usize;
     let mut take = Take::default();
     e.run(before + ((cycles as f64 + 1.1) * cycle * RATE) as usize, want, &mut take);
-    let sound = mics.iter().enumerate().map(|(k, m)| Listener::new(spec, m, seed * 64 + k as u64).hear(&take, 0)[before..].to_vec()).collect();
+    let sound = mics.iter().enumerate().map(|(k, m)| Listener::new(spec, m, seed * 64 + k as u64, every.max(1)).hear(&take, 0)[before..].to_vec()).collect();
     (sound, take.marks.iter().map(|m| m - before as f64).filter(|m| *m >= 0.0).take(cycles + 1).collect())
 }
 
@@ -86,7 +88,7 @@ pub fn record(spec: &Spec, mics: &[Mic], plan: &Plan, progress: &Progress) -> Op
         if progress.stop.load(Ordering::Relaxed) {
             return None;
         }
-        let out = stretch(spec, mics, *want, plan.cycles, plan.every, 1 + *k as u64);
+        let out = stretch(spec, mics, *want, plan.cycles.max(((plan.seconds * want.rpm / 120.0) as usize).min(60)), plan.every, 1 + *k as u64);
         progress.done.fetch_add(1, Ordering::Relaxed);
         Some((*k, out))
     });
@@ -150,7 +152,7 @@ mod tests {
     #[test]
     fn a_recording_has_its_cycles_where_it_says() {
         let spec = Spec::read("name = a\n[layout]\nfires = 0 360\n[block]\nbore = 80\nstroke = 60\n[running]\nlimit = 9000").expect("an engine");
-        let plan = Plan { speeds: vec![4000.0, 6000.0], pedals: vec![0.0, 1.0], cycles: 9, every: 2 };
+        let plan = Plan { speeds: vec![4000.0, 6000.0], pedals: vec![0.0, 1.0], cycles: 9, seconds: 0.0, every: 2 };
         let mics = Mic::places(&spec);
         let r = record(&spec, &mics[2..3], &plan, &Progress::default()).expect("not stopped");
         assert_eq!(r.cycles.len(), 4 * 10);

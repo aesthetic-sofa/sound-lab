@@ -163,6 +163,9 @@ fn layers(lists: [&str; 2], exhaust: f64, known: bool) -> std::io::Result<(Vec<L
             let templates = model::templates(&sources, rate, Some(c));
             let fit = model::fit(&templates, sources.len(), &|_| true, 0);
             let mut engine = model::Engine::new(&templates, &fit, rate, like.map(|k: usize| &engines[k].engine));
+            if known {
+                engine.exactly(&templates);
+            }
             if which == 1 && !known {
                 // (The exhaust at idle is a film's, whose level says nothing, and the layer is levelled:
                 // as loud at idle as flat out, 2.6 dB under the onboard layers there, where off the pedal

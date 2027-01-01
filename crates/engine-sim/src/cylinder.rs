@@ -149,6 +149,8 @@ pub struct Asked {
     pub most: f64,
     /// How much more than at full load the cycles differ.
     pub uneven: f64,
+    /// How much later than at full load it is to burn (degrees).
+    pub late: f64,
 }
 
 impl Cylinder {
@@ -299,9 +301,11 @@ impl Cylinder {
         // A tenth, a half and nine tenths burnt fall at fixed shares of Wiebe's scale.
         let power = f.peaked;
         let share = |x: f64| x.powf(1.0 / (power + 1.0));
-        let length = f.lasts * DEG * (1.0 + 0.01 * u.length * wild * self.own[1]).clamp(0.4, 2.5);
+        // (A late one burns while the gas already spreads and cools: slower. And nothing burns much faster than at its
+        // best, so what differs goes mostly one way.)
+        let length = f.lasts * DEG * (1.0 + 0.02 * asked.late) * (1.0 + 0.01 * u.length * wild * self.own[1]).clamp(0.75, 2.5);
         let scale = length / (share(2.302_585) - share(0.105_361));
-        let middle = (f.middle + u.timing * wild * self.own[2]) * DEG;
+        let middle = (f.middle + asked.late + (u.timing * wild * self.own[2]).max(-8.0)) * DEG;
         let heat = fuel * (1e6 * f.heat * f.burnt * self.richer * (1.0 + 0.01 * u.strength * wild * self.own[0]).clamp(0.0, 2.0) + 2.5e5);
         self.burn = Burn { fuel, heat, starts: middle - scale * share(std::f64::consts::LN_2), scale, power, charge: air, done: 0.0 };
     }
@@ -359,7 +363,7 @@ mod tests {
         let mut top: f64 = 0.0;
         for k in 1..=n {
             c.wall = c.t;
-            c.step(CYCLE - turn + 2.0 * turn * k as f64 / n as f64, 1e-7, 1000.0, Flux::default(), Flux::default(), &s, &|| Asked { fuel: 0.0, most: 0.0, uneven: 1.0 });
+            c.step(CYCLE - turn + 2.0 * turn * k as f64 / n as f64, 1e-7, 1000.0, Flux::default(), Flux::default(), &s, &|| Asked { fuel: 0.0, most: 0.0, uneven: 1.0, late: 0.0 });
             top = top.max(c.inside().p);
         }
         assert!((c.t / 400.0 - 1.0).abs() < 2e-3, "{}", c.t);

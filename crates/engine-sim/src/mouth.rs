@@ -53,6 +53,22 @@ impl Mouth {
         self.a = std::array::from_fn(|i| down[i + 1] / down[0]);
     }
 
+    /// Go on from where another end is, whose steps may be others: what its
+    /// filter holds is read between its steps.
+    pub fn follow(&mut self, other: &Mouth) {
+        let step = self.dt / other.dt;
+        let between = |held: &[f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|k| {
+                let back = (k as f64 * step).min(2.0);
+                let i = (back as usize).min(1);
+                held[i] + (held[i + 1] - held[i]) * (back - i as f64)
+            })
+        };
+        (self.x, self.y, self.near, self.flow) = (between(&other.x), between(&other.y), other.near, other.flow);
+        // (The gas there is tuned to at the next step.)
+        self.t = 1.0;
+    }
+
     pub fn meet(&mut self, w: Face, air: Still, within: f64) -> Flux {
         let t = w.p / (w.rho * R);
         let gas = Gas::<f64>::mix(w.y);

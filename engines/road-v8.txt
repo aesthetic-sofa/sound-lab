@@ -37,3 +37,17 @@ inertia = 0.18
 
 [intake]
 flow = 0.52
+
+# An ordinary car's pipes and engine are smooth, and let little of the gas's own noise out; and nothing bangs. (The
+# numbers that are left out are a racing engine's.)
+[noise]
+valves = 0.02
+intake = 0.02
+mouth = 0.01
+
+[structure]
+rough = 0.2
+gears = 0.03
+
+[bangs]
+chance = 0

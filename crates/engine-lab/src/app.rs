@@ -30,7 +30,7 @@ const WAYS: [(Way, &str, &str); 5] = [
     (Way::Free, "Rev freely", "Out of gear: the engine's own torque turns it. Hold the space bar for full pedal"),
     (Way::Sweep, "Sweep", "From idle to the limiter on full pedal and back with the pedal up"),
     (Way::Gears, "Through the gears", "Pulls away and shifts up through six gears"),
-    (Way::Lap, "Lap", "Follows a table of time, rpm and throttle, such as data/imola_lap.csv"),
+    (Way::Lap, "Lap", "Follows a table of time, rpm and throttle, or the engine's own torque if it has that, such as data/imola_lap.csv"),
 ];
 
 pub struct App {
@@ -84,6 +84,8 @@ pub struct App {
     recording: (String, [f64; 2]),
 
     folder: String,
+    /// The microphones of a bank's engine layers, and its exhaust's.
+    layers: [usize; 2],
     exhaust: usize,
     make_bank: bool,
     bank: Bank,
@@ -203,18 +205,22 @@ impl App {
             image: None,
             playing: None,
             recording: ("source/poles/gbr_antonelli.wav".into(), [0.0, 20.0]),
+            layers: [2, 2],
             exhaust: 2,
             make_bank: true,
             bank: Bank { old: "data/bank/mercedes_2026.json".into(), engines: "data/bank_mercedes_low.txt".into(), exhausts: "data/exhaust/bank_exhaust_low.txt".into(), new: "data/bank/simulated.json".into() },
             said,
             picture: picture.as_ref().map(|p| (p.0.clone(), p.1, Instant::now())),
         };
-        // (With the recordings' channels at hand, those are what is set beside the recordings.)
-        if let (Some(l), Some(r)) = (app.mic("On board left"), app.mic("On board right")) {
-            app.ears = [l, r];
+        // (The ears are at the exhaust: where the recordings had it, or behind it.)
+        if let Some(k) = app.references.iter().position(|r| r.name == "Exhaust") {
+            app.reference = k;
         }
         if let Some(k) = app.mic("Exhaust on board") {
-            app.exhaust = k;
+            (app.exhaust, app.ears) = (k, [k, k]);
+        }
+        if let (Some(l), Some(r)) = (app.mic("On board left"), app.mic("On board right")) {
+            app.layers = [l, r];
         }
         app.weigh();
         for what in picture.iter().flat_map(|p| &p.2) {
@@ -273,6 +279,8 @@ impl App {
     /// Lay the course again after what it is made of has changed.
     fn lay(&mut self) {
         self.along = None;
+        // (What the engine does of its own may be another: see `pass`.)
+        self.settled = false;
         if matches!(self.way, Way::Sweep | Way::Gears | Way::Lap) {
             match self.course() {
                 Ok(c) => self.along = Some(Arc::new(c)),
@@ -303,8 +311,11 @@ impl App {
             self.settled = true;
             let mut spec = self.spec.clone();
             if self.way == Way::Free {
-                // (Out of gear nothing holds the engine against what it does for a battery: it would race.)
-                spec.running.charge = 0.0;
+                // (Out of gear nothing holds the engine against what it does for a battery, and nothing shifts
+                // down when its revs leap: it would race.)
+                (spec.running.charge, spec.running.blip) = (0.0, 0.0);
+            } else if let Some(a) = &self.along {
+                spec = a.engine(&spec);
             }
             c.spec = Arc::new(spec);
         }
@@ -408,7 +419,7 @@ impl App {
         } else {
             let job = Job::Record {
                 spec: Arc::new(self.spec.clone()),
-                engine: self.ears.map(|k| self.mics[k].clone()),
+                engine: self.layers.map(|k| self.mics[k].clone()),
                 exhaust: self.mics[self.exhaust].clone(),
                 every: self.every,
                 folder: self.folder.trim().to_string(),
@@ -719,7 +730,8 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label("Sources");
             ui.spacing_mut().slider_width = 70.0;
-            let names = ["Exhaust", "Jet, or a channel's noise", "Air inlet", "Turbocharger", "Structure"];
+            let noise = if self.ears.iter().all(|k| self.mics[*k].fitted.is_some()) { "Burning's noise" } else { "Jet and swirls" };
+            let names = ["Exhaust", noise, "Air inlet", "Turbocharger", "Structure"];
             for (k, name) in names.into_iter().enumerate() {
                 let mut on = self.gains[k] > -79.0;
                 if ui.checkbox(&mut on, name).changed() {
@@ -768,7 +780,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Runs in fine steps").strong());
             ui.label("Quality");
-            for (every, name, help) in [(2, "Draft", "Right to about 1 kHz; some seconds"), (4, "Good", "Right to about 3 kHz"), (8, "Full", "As the banks are made; the slowest")] {
+            for (every, name, help) in [(2, "Draft", "The notes are right to about 1 kHz; some seconds"), (4, "Good", "The notes are right to about 3 kHz"), (8, "Full", "As the banks are made; the slowest")] {
                 ui.selectable_value(&mut self.every, every, name).on_hover_text(help);
             }
             let what = self.what();
@@ -844,9 +856,18 @@ impl App {
     fn banks(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         egui::CollapsingHeader::new(RichText::new("Record the engine and make its bank").strong()).id_salt("bank").show(ui, |ui| {
-            ui.label("Records every speed from under idle to the limiter, with the pedal up, half down and down, as if on a silent test bed: the two ears as the engine's layers, and the microphone below as the exhaust's. With a bank to start from, a new one is written that has these in place of its engine and exhaust; its wind, kerbs, plank and gearbox stay.");
+            ui.label("Records every speed from under idle to the limiter, with the pedal up, half down and down, as if on a silent test bed, from the microphones below. With a bank to start from, a new one is written that has these in place of its engine and exhaust; its wind, kerbs, plank and gearbox stay.");
             egui::Grid::new("bank").num_columns(2).show(ui, |ui| {
-                ui.label("Exhaust microphone");
+                for (side, name) in ["Engine, left", "Engine, right"].into_iter().enumerate() {
+                    ui.label(name);
+                    egui::ComboBox::from_id_salt(name).width(260.0).selected_text(self.mics[self.layers[side]].name.clone()).show_ui(ui, |ui| {
+                        for (k, m) in self.mics.iter().enumerate() {
+                            ui.selectable_value(&mut self.layers[side], k, m.name.clone());
+                        }
+                    });
+                    ui.end_row();
+                }
+                ui.label("Exhaust");
                 egui::ComboBox::from_id_salt("exhaust").width(260.0).selected_text(self.mics[self.exhaust].name.clone()).show_ui(ui, |ui| {
                     for (k, m) in self.mics.iter().enumerate() {
                         ui.selectable_value(&mut self.exhaust, k, m.name.clone());

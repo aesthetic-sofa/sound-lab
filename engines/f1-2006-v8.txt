@@ -5,6 +5,9 @@ name = F1 2006 V8
 [layout]
 fires = 0 90 180 270 360 450 540 630
 bank = 1 2 1 2 1 2 1 2
+# (Tuned pipes, near enough as long as each other.)
+longer = 6 0 -8 3 -4 9 5 -6
+richer = 2 -2 1 -2 2 -1 -1 1
 
 [block]
 heat = 0.8
@@ -50,8 +53,11 @@ lambda = 0.88
 middle = 9
 lasts = 30
 firing = 4
+late = 20
+misses = 5
 idle = 12
 
 [running]
 idle = 5000
 limit = 18000
+blip = 55

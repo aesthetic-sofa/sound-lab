@@ -22,9 +22,9 @@ fn main() {
             let from = take.len();
             e.run((seconds * RATE) as usize, want, &mut take);
             let g = e.gauges;
-            let mut out = format!("{job}: {:.0} kW, boost {:.2} bar\n", g.power, g.boost);
+            let mut out = format!("{job}: {:.0} kW, boost {:.2} bar, fuel {:.1} kg/h, {:.0} K before the turbine\n", g.power, g.boost, g.fuel, g.before);
             for mic in Mic::places(spec) {
-                let mut l = Listener::new(spec, &mic, 5);
+                let mut l = Listener::new(spec, &mic, 5, every);
                 let parts = l.apart(&take, 0);
                 let level = |v: &[f32]| 20.0 * ((v[from..].iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / (v.len() - from) as f64).sqrt() / 2e-5).max(1e-9).log10();
                 let sum: Vec<f32> = (0..take.len()).map(|i| parts.iter().map(|p| p[i]).sum()).collect();

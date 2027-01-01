@@ -8,6 +8,10 @@ name = F1 2030 V8 turbo
 [layout]
 fires = 0 90 180 270 360 450 540 630
 bank = 1 2 1 2 1 2 1 2
+# No two pipes or mixtures are quite alike, and the notes between the firing's are made of that. (Guesses, of the size
+# that gives those notes the strength they have in the recordings.)
+longer = 50 0 -60 20 -30 70 15 -45
+richer = 3 -3 2 -4 3 -1 -2 2
 
 [block]
 bore = 80
@@ -68,8 +72,13 @@ middle = 9
 lasts = 18
 peaked = 1.7
 idle = 12
-firing = 2
+firing = 4
+late = 28
+misses = 3
 
 [running]
 idle = 4000
 limit = 14000
+# Off the pedal it is taken to run as today's V6 does.
+charge = 30
+blip = 60

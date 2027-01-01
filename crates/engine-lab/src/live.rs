@@ -103,6 +103,7 @@ fn simulate(controls: &Mutex<Controls>, seen: &Mutex<Seen>, stop: &AtomicBool, q
     quick();
     let mut engine: Option<(Arc<Spec>, Engine<f32>)> = None;
     let (mut rpm, mut pedal, mut cut, mut push) = (0.0f64, 0.0f64, false, 0.0f64);
+    let mut made = 0u64;
     let mut along = 0.0f64;
     let mut cost = 0.0f64;
     while !stop.load(Ordering::Relaxed) {
@@ -114,7 +115,9 @@ fn simulate(controls: &Mutex<Controls>, seen: &Mutex<Seen>, stop: &AtomicBool, q
         }
         let spec = &c.spec;
         if engine.as_ref().is_none_or(|e| !Arc::ptr_eq(&e.0, spec)) {
-            let mut new = Engine::<f32>::new(spec, 1, 1);
+            // (Each with turbulence of its own: while a slider moves the same tenth of a second would be heard again.)
+            made += 1;
+            let mut new = Engine::<f32>::new(spec, 1, made);
             match &engine {
                 Some((was, old)) if alike(was, spec) => {
                     new.follow(old);
@@ -137,8 +140,9 @@ fn simulate(controls: &Mutex<Controls>, seen: &Mutex<Seen>, stop: &AtomicBool, q
         let mut fuel = 1.0;
         match &c.drive {
             Drive::Held => {
-                // (The brake takes the crank to another speed in its own time.)
-                let most = 1.2 * limit * dt;
+                // (The brake takes the crank to another speed in its own time: no faster than the engine might by
+                // itself, or it would be taken for a gear shift.)
+                let most = limit * dt;
                 rpm += (c.rpm - rpm).clamp(-most, most);
                 pedal += (c.pedal - pedal).clamp(-20.0 * dt, 20.0 * dt);
             }
@@ -171,9 +175,10 @@ fn simulate(controls: &Mutex<Controls>, seen: &Mutex<Seen>, stop: &AtomicBool, q
         }
         let began = Instant::now();
         let mut take = Take::default();
-        e.run(CHUNK, Want { rpm, pedal, fuel }, &mut take);
+        // (Numbers a slider can reach may break the gas; the window then says so and begins again.)
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| e.run(CHUNK, Want { rpm, pedal, fuel }, &mut take))).is_ok();
         cost += (began.elapsed().as_secs_f64() / dt - cost) * 0.02;
-        let fell = !e.sound() || take.tail.iter().flat_map(|t| &t[0]).any(|v| !v.is_finite());
+        let fell = !ran || !e.sound() || take.tail.iter().flat_map(|t| &t[0]).any(|v| !v.is_finite());
         if let Ok(mut s) = seen.lock() {
             (s.gauges, s.rpm, s.pedal, s.cost) = (e.gauges, rpm, pedal, cost);
             if fell {
@@ -196,6 +201,7 @@ fn listen(controls: &Mutex<Controls>, seen: &Mutex<Seen>, queue: &Queue, get: &m
     type Ears = (Arc<Spec>, [Arc<Mic>; 2], Vec<Listener>);
     let mut ears: Option<Ears> = None;
     let mut count = 0usize;
+    let mut made = 0u64;
     while let Ok(take) = get.recv() {
         let Ok(c) = controls.lock().map(|c| c.clone()) else { return };
         let same = ears.as_ref().is_some_and(|e| Arc::ptr_eq(&e.0, &c.spec) && (0..2).all(|k| Arc::ptr_eq(&e.1[k], &c.mics[k])));
@@ -203,7 +209,8 @@ fn listen(controls: &Mutex<Controls>, seen: &Mutex<Seen>, queue: &Queue, get: &m
         if !same {
             // (Both ears at one microphone: heard once.)
             let many = if Arc::ptr_eq(&c.mics[0], &c.mics[1]) { 1 } else { 2 };
-            let mut new: Vec<Listener> = (0..many).map(|k| Listener::coarse(&c.spec, &c.mics[k], 1 + k as u64)).collect();
+            made += 1;
+            let mut new: Vec<Listener> = (0..many).map(|k| Listener::new(&c.spec, &c.mics[k], 1 + k as u64 + 10_000 * made, 1)).collect();
             match &ears {
                 // (Only the engine's numbers are others: what was on its way goes on.)
                 Some((_, mics, old)) if old.len() == many && (0..2).all(|k| mics[k].name == c.mics[k].name) => new.iter_mut().zip(old).for_each(|(a, b)| a.follow(b)),

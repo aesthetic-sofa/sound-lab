@@ -110,7 +110,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let (every, cycles) = (number(4, 8.0)? as usize, number(5, 16.0)? as usize);
             let done = each(&points, hands(), |(file, want)| {
                 let (take, _) = steady::<f64>(&engines[file], every, *want, 0.6, cycles + 2, 1);
-                let heard = Listener::new(&engines[file], &mic, 1).apart(&take, 0);
+                let heard = Listener::new(&engines[file], &mic, 1, every).apart(&take, 0);
                 // (The first cycles go to what was on its way to the microphone.)
                 let marks: Vec<f64> = take.marks.iter().copied().filter(|m| *m > 900.0).collect();
                 heard.iter().flat_map(|x| {

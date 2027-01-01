@@ -81,12 +81,15 @@ fn work(job: Job, progress: &Progress) -> Result<Done, String> {
     match job {
         Job::Run { name, spec, course, mics, every } => {
             let take = run(&spec, &course, every, progress).ok_or("Stopped.")?;
-            let both = heard(&spec, &[(*mics[0]).clone(), (*mics[1]).clone()], &take);
+            // (Both ears at one microphone: heard once.)
+            let same = Arc::ptr_eq(&mics[0], &mics[1]);
+            let both = heard(&spec, &mics.iter().take(if same { 1 } else { 2 }).map(|m| (**m).clone()).collect::<Vec<_>>(), &take);
             if both.iter().flatten().any(|v| !v.is_finite()) {
                 return Err("The gas ran away with these numbers: nothing to hear.".to_string());
             }
             let mut both = both.into_iter().map(Arc::new);
-            let (Some(l), Some(r)) = (both.next(), both.next()) else { return Err("No sound.".to_string()) };
+            let Some(l) = both.next() else { return Err("No sound.".to_string()) };
+            let r = both.next().unwrap_or_else(|| l.clone());
             Ok(Done::Clip(Clip { name, sound: [l, r] }))
         }
         Job::Record { spec, engine, exhaust, every, folder, bank } => {

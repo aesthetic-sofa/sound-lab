@@ -7,7 +7,7 @@ use crate::ends::{drawn, opening, passes, wall, Flux, Still};
 use crate::gas::{power, Gas, Real, R};
 use crate::mouth::Mouth;
 use crate::node::{Node, Port};
-use crate::noise::Eddies;
+use crate::noise::{pace, Dice, Eddies};
 use crate::pipe::{Pipe, Side, Wall};
 use crate::spec::Spec;
 use crate::thin::Thin;
@@ -28,16 +28,24 @@ pub struct Want {
     pub fuel: f64,
 }
 
+/// What is told of each tailpipe.
+const EACH: usize = 5;
+
 /// What an engine gives out, a value a sample of each.
 #[derive(Clone, Debug, Default)]
 pub struct Take {
+    /// The steps a sample the engine took.
+    pub every: usize,
     /// Each tailpipe's: the change of the volume's flow (m3/s2), its
-    /// stream's speed (m/s) and temperature (K).
-    pub tail: Vec<[Vec<f32>; 3]>,
+    /// stream's speed (m/s) and temperature (K), and how much of the flow
+    /// through the valves and the turbine is turbulence just then (m3/s),
+    /// and how often its eddies pass (Hz): for who must make the sound of
+    /// it himself, as coarse steps lose it.
+    pub tail: Vec<[Vec<f32>; EACH]>,
     /// The air inlet's: the same change, and its stream's speed.
     pub inlet: [Vec<f32>; 2],
     /// What shakes the structure at each cylinder: its pressure's rise
-    /// (bar/ms) and its valves' seating.
+    /// (bar/ms), its valves' seating and its share of the gears' rattle.
     pub block: Vec<Vec<f32>>,
     /// The turbocharger's speed (rad/s) and the work it does (W).
     pub shaft: [Vec<f32>; 2],
@@ -59,6 +67,7 @@ impl Take {
     /// Put another after this one.
     pub fn join(&mut self, other: Take) {
         let at = self.len() as f64;
+        self.every = other.every;
         if self.tail.is_empty() {
             self.tail = vec![Default::default(); other.tail.len()];
         }
@@ -152,6 +161,27 @@ struct Turbo {
     near: Vec<f64>,
 }
 
+/// Fuel that did not light in its cylinder going off in the exhaust.
+struct Bang {
+    bank: usize,
+    /// Until it begins, and how long it has gone on (s).
+    waits: f64,
+    gone: f64,
+    /// J
+    heat: f64,
+}
+
+/// What the engine makes of what is wanted.
+#[derive(Clone, Copy)]
+struct Works {
+    /// The pedal it works at, which the driver's need not be.
+    want: Want,
+    /// How far the driver's pedal is up, as the fuel sees it (0 to 1).
+    up: f64,
+    /// How many of the firings fail (0 to 1).
+    fails: f64,
+}
+
 pub struct Engine<T: Real = f64> {
     pub spec: Spec,
     dt: f64,
@@ -189,6 +219,12 @@ pub struct Engine<T: Real = f64> {
     idles: f64,
     /// Whose turn it is to fire when not all do.
     turn: f64,
+    /// What bangs in the exhaust there are, and how hot for them it is (1:
+    /// as at full load).
+    bangs: Vec<Bang>,
+    glow: f64,
+    dice: Dice,
+    rattle: Dice,
     was: Was,
     thin: Vec<Thin>,
     /// Sums for the gauges, over the cycle under way.
@@ -364,7 +400,7 @@ impl<T: Real> Engine<T> {
             let pipe = straight(mm * spec.turbo.branch, bore, bore, hot, metal(tail.wall), burnt);
             let lean: f64 = 30.0 * crate::cylinder::DEG;
             let ports = vec![Port { area: pipe.bore(Side::Finish), way: [lean.cos(), lean.sin(), 0.0] }, Port { area: tails[0].bore(Side::Start), way: [-1.0, 0.0, 0.0] }];
-            (pipe, node(ports, 0.5 * mm * tail.bore))
+            (pipe, node(ports, 0.1 * mm * tail.bore))
         });
         let plenum = Room::new(1e-3 * p.volume, fresh);
         // The compressor is the right one for the engine: at its best where the engine breathes at full load, at
@@ -375,7 +411,8 @@ impl<T: Real> Engine<T> {
         let turbo = turbo.then(|| Turbo {
             speed: 0.55 * full_speed(spec),
             entries: (0..entries).map(|k| (0.0, Eddies::new(seeds(500 + k as u64)))).collect(),
-            room: Room::new(1e-3 * spec.turbo.stator, burnt),
+            // (Coarse steps would have a smaller room chatter.)
+            room: Room::new(1e-3 * spec.turbo.stator.max(0.15 / every.max(1) as f64), burnt),
             charge: 0.3 * best,
             round: 0.0,
             gate: 0.0,
@@ -393,7 +430,7 @@ impl<T: Real> Engine<T> {
             mouths: tails.iter().map(|t| Mouth::new(t.bore(Side::Finish), 0.8, dt)).collect(),
             inlet: Mouth::new(duct.bore(Side::Start), 0.97, dt),
             was: Was { tails: vec![0.0; tails.len()], inlet: 0.0, pressure: vec![0.0; n], lift: vec![[0.0; 2]; n] },
-            thin: (0..3 * tails.len() + 4 + n).map(|_| Thin::new(every)).collect(),
+            thin: (0..EACH * tails.len() + 4 + n).map(|_| Thin::new(every)).collect(),
             runners,
             primaries,
             secondaries,
@@ -411,6 +448,10 @@ impl<T: Real> Engine<T> {
             lightest: f64::MAX,
             idles: 0.002 * spec.plenum.idle,
             turn: 0.0,
+            bangs: Vec::new(),
+            glow: 1.0,
+            dice: Dice::new(seeds(900)),
+            rattle: Dice::new(seed + 211),
             sums: [0.0; 6],
             gauges: Gauges::default(),
             steps: 0,
@@ -467,6 +508,7 @@ impl<T: Real> Engine<T> {
     /// Run `samples` on, what is wanted going evenly from what it was to
     /// `want`; what is heard is put after what `take` has.
     pub fn run(&mut self, samples: usize, want: Want, take: &mut Take) {
+        take.every = self.every;
         if take.tail.len() != self.tails.len() {
             take.tail = vec![Default::default(); self.tails.len()];
         }
@@ -474,16 +516,25 @@ impl<T: Real> Engine<T> {
             take.block = vec![Vec::new(); self.cylinders.len()];
         }
         let from = self.last;
+        // (A gear shift shows in the revs: no engine gathers or loses them so fast by itself. Up, the sparks are cut
+        // until the next gear has it; down, with the pedal up, the engine gives itself some to match the speeds.)
+        let gathers = (want.rpm - from.rpm) * RATE / samples.max(1) as f64 / self.spec.running.limit;
+        let (cut, blip) = (gathers < -2.2, gathers > 1.1);
         for k in 0..samples {
             let along = (k + 1) as f64 / samples as f64;
             let now = Want {
                 rpm: from.rpm + (want.rpm - from.rpm) * along,
                 pedal: from.pedal + (want.pedal - from.pedal) * along,
-                fuel: want.fuel,
+                fuel: if cut { 0.0 } else { want.fuel },
             };
             // (With the driver's pedal up the engine may still work, against a generator.)
             let charge = 0.01 * self.spec.running.charge * (1.0 - self.slow(now.rpm));
-            let worked = Want { pedal: now.pedal.max(charge), ..now };
+            let helps = if blip { 0.01 * self.spec.running.blip } else { 0.0 };
+            let up = (1.0 - now.pedal / 0.05).clamp(0.0, 1.0) * (1.0 - self.slow(now.rpm));
+            // (A blip is every cylinder's, and as rough a moment as the exhaust ever has.)
+            let fails = 0.01 * self.spec.fuel.misses * up * if blip { 3.0 } else { 1.0 };
+            let up = if blip { 0.0 } else { up };
+            let worked = Works { want: Want { pedal: now.pedal.max(charge).max(helps), ..now }, up, fails };
             for j in 0..self.every {
                 let before = self.crank;
                 self.step(worked);
@@ -491,21 +542,23 @@ impl<T: Real> Engine<T> {
                     // (The cycle began between this step and the last; what `thin` keeps back is known.)
                     let over = self.crank / (now.rpm * CYCLE / 120.0 * self.dt);
                     take.marks.push(take.rpm.len() as f64 + (j as f64 + 1.0 - over) / self.every as f64);
-                    self.read(worked);
+                    self.read(worked.want);
                 }
             }
             let tails = self.tails.len();
             for (t, out) in take.tail.iter_mut().enumerate() {
                 for (c, out) in out.iter_mut().enumerate() {
-                    out.push(self.thin[3 * t + c].take() as f32);
+                    out.push(self.thin[EACH * t + c].take() as f32);
                 }
             }
-            take.inlet[0].push(self.thin[3 * tails].take() as f32);
-            take.inlet[1].push(self.thin[3 * tails + 1].take() as f32);
-            take.shaft[0].push(self.thin[3 * tails + 2].take() as f32);
-            take.shaft[1].push(self.thin[3 * tails + 3].take() as f32);
-            for (out, thin) in take.block.iter_mut().zip(&self.thin[3 * tails + 4..]) {
-                out.push(thin.take() as f32);
+            take.inlet[0].push(self.thin[EACH * tails].take() as f32);
+            take.inlet[1].push(self.thin[EACH * tails + 1].take() as f32);
+            take.shaft[0].push(self.thin[EACH * tails + 2].take() as f32);
+            take.shaft[1].push(self.thin[EACH * tails + 3].take() as f32);
+            // (Gears rattle as hard as they turn fast.)
+            let rattles = 170.0 * self.spec.structure.gears * (now.rpm / self.spec.running.limit).powf(1.5);
+            for (out, thin) in take.block.iter_mut().zip(&self.thin[EACH * tails + 4..]) {
+                out.push((thin.take() + rattles * self.rattle.normal()) as f32);
             }
             take.rpm.push(now.rpm as f32);
             take.pedal.push(now.pedal as f32);
@@ -515,7 +568,7 @@ impl<T: Real> Engine<T> {
     }
 
     /// Let the turbocharger find its speed sooner than its weight allows,
-    /// while nobody listens; or not any more.
+    /// and the exhaust its heat, while nobody listens; or not any more.
     pub fn hasten(&mut self, on: bool) {
         self.lightest = if on { 4e-5 } else { f64::MAX };
     }
@@ -547,13 +600,17 @@ impl<T: Real> Engine<T> {
         self.plenum.follow(&other.plenum);
         self.cylinders.iter_mut().zip(&other.cylinders).for_each(|(a, b)| a.follow(b));
         self.crank = other.crank;
-        (self.idles, self.turn) = (other.idles, other.turn);
+        (self.idles, self.turn, self.glow) = (other.idles, other.turn, other.glow);
+        self.bangs = other.bangs.iter().map(|b| Bang { ..*b }).collect();
+        self.dice = other.dice.clone();
         self.last = other.last;
         self.gauges = other.gauges;
         self.was.pressure = other.was.pressure.clone();
         self.was.lift = other.was.lift.clone();
         self.was.tails = other.was.tails.clone();
         self.was.inlet = other.was.inlet;
+        self.mouths.iter_mut().zip(&other.mouths).for_each(|(a, b)| a.follow(b));
+        self.inlet.follow(&other.inlet);
     }
 
     /// How much the engine idles at a speed (0 to 1) when the pedal is up.
@@ -606,7 +663,8 @@ impl<T: Real> Engine<T> {
         };
     }
 
-    fn step(&mut self, now: Want) {
+    fn step(&mut self, works: Works) {
+        let (now, up, fails) = (works.want, works.up, works.fails);
         let (dt, within) = (self.dt, self.within);
         let omega = now.rpm * std::f64::consts::PI / 30.0;
         self.crank += omega * dt;
@@ -628,7 +686,8 @@ impl<T: Real> Engine<T> {
         let share = (least + (1.0 - least) * (now.pedal / 0.1).min(1.0)) * now.fuel;
         // (Off the pedal some cylinders may share the fuel and the rest go without, in turn evenly round the cycle.)
         let all = self.cylinders.len() as f64;
-        let firing = if spec.fuel.firing > 0.0 && now.pedal < 0.05 && slow <= 0.0 { (spec.fuel.firing / all).min(1.0) } else { 1.0 };
+        // (Between the one and the other the rest come in one by one.)
+        let firing = if spec.fuel.firing > 0.0 { let few = (spec.fuel.firing / all).min(1.0); few + (1.0 - few) * (1.0 - up) } else { 1.0 };
         let most = if spec.fuel.flow > 0.0 {
             spec.fuel.flow / 3600.0 * (now.rpm / spec.fuel.flow_from).min(1.0) * 120.0 / now.rpm / self.cylinders.len() as f64
         } else {
@@ -636,16 +695,31 @@ impl<T: Real> Engine<T> {
         };
         let uneven = 1.0 + (spec.uneven.idle - 1.0) * (1.0 - now.pedal).powi(2);
         let turn = std::cell::Cell::new(self.turn);
+        // (Full load heats the exhaust at once, near enough; off it the heat goes slowly.)
+        let heats = now.pedal.min(1.0);
+        self.glow += (heats - self.glow) * dt / if self.lightest < 1.0 { 0.02 } else if heats > self.glow { 0.15 } else { spec.bangs.cools };
+        // Fuel let in that will not light: the sparks are cut, or with the pedal up a firing fails.
+        // (The dice are thrown once a charge, whatever the steps: runs in coarse and in fine ones lose the same.)
+        let lost = std::cell::Cell::new(None);
+        let dice = std::cell::RefCell::new(&mut self.dice);
         let asked = || {
             turn.set(turn.get() + firing);
             let fires = turn.get() >= 1.0 - 1e-9;
             turn.set(turn.get() - if fires { 1.0 } else { 0.0 });
-            Asked { fuel: if fires { (share / firing).min(1.0) } else { 0.0 }, most, uneven }
+            let mut dice = dice.borrow_mut();
+            let lights = dice.even() >= fails;
+            // (How much of a full charge's fuel each that fires has; cut sparks leave it as much.)
+            let has = ((least + (1.0 - least) * (now.pedal / 0.1).min(1.0)) / firing).min(1.0);
+            let bangs = [dice.even(), (0.7 * dice.normal()).exp().min(2.5), dice.even()];
+            lost.set((fires && (now.fuel <= 0.0 || !lights)).then_some((has, bangs)));
+            let fires = fires && lights;
+            Asked { fuel: if fires { (share / firing).min(1.0) } else { 0.0 }, most, uneven, late: spec.fuel.late * up }
         };
 
         // The cylinders, each between its two pipes; and the trumpets in the plenum.
         let plenum = self.plenum.inside();
         let mut gained = [0.0; 3];
+        let mut rough = [(0.0, 0.0); 4];
         for k in 0..self.cylinders.len() {
             let c = &mut self.cylinders[k];
             let angle = c.at(self.crank);
@@ -673,6 +747,11 @@ impl<T: Real> Engine<T> {
             let fe = gate(by_exhaust, primary, Side::Start, &mut near[1], spec.noise.valves, &mut eddies[1], 1e-3 * spec.exhaust.lift);
             runner.end(Side::Finish, fi);
             primary.end(Side::Start, fe);
+            let way = if self.tails.len() > 1 { spec.layout.bank[k] - 1 } else { 0 };
+            let strong = (spec.noise.valves * fe.mass).powi(2);
+            let there = c.inside();
+            let speed = (2.0 * (there.p - fe.p).abs() * R * there.t / there.p).sqrt().min(700.0);
+            rough[way] = (rough[way].0 + strong, rough[way].1 + strong * pace(speed, 1e-3 * spec.exhaust.lift));
             let w = runner.face(Side::Start);
             let area = runner.bore(Side::Start);
             let ft = opening(w, area, 0.97 * area * open, plenum, near[2], within);
@@ -680,6 +759,15 @@ impl<T: Real> Engine<T> {
             runner.end(Side::Start, ft);
             gained = [gained[0] + ft.mass, gained[1] + ft.energy, gained[2] + ft.burnt];
             c.step(self.crank, dt, omega, fi, fe, spec, &asked);
+            if let Some((has, [_, size, later])) = lost.take().filter(|l| l.1[0] < 0.01 * spec.bangs.chance * self.glow) {
+                // (As much fuel as a charge at this load has; it goes off as it comes out, or a little later. No two are
+                // alike: some are twice as strong as most, some half.)
+                let air = c.inside().p * c.space(angle) / (R * c.inside().t);
+                let fuel = (air / (spec.fuel.lambda * spec.fuel.needs)).min(most) * has;
+                let heat = 1e6 * spec.fuel.heat * fuel * 0.01 * spec.bangs.share * size;
+                let waits = (c.exhaust.opens + CYCLE - angle).rem_euclid(CYCLE) / omega + 2e-3 * later;
+                self.bangs.push(Bang { bank: spec.layout.bank[k] - 1, waits, gone: 0.0, heat });
+            }
             // What the structure feels: how fast the pressure rises (bar/ms), and each valve as it seats.
             let after = c.inside().p;
             let mut knock = 1e-8 * (after - self.was.pressure[k]) / dt;
@@ -691,10 +779,21 @@ impl<T: Real> Engine<T> {
                 }
                 self.was.lift[k][j] = hole;
             }
-            self.thin[3 * self.tails.len() + 4 + k].put(knock);
+            self.thin[EACH * self.tails.len() + 4 + k].put(knock);
         }
 
         self.turn = turn.get();
+        for b in &mut self.bangs {
+            b.waits -= dt;
+            if b.waits <= 0.0 {
+                // (It swells and dies as a sine's square.)
+                let lasts = 1e-3 * spec.bangs.lasts;
+                let part = (std::f64::consts::PI * (b.gone / lasts).min(1.0)).sin().powi(2) * 2.0 * dt / lasts;
+                self.secondaries[b.bank].warm(b.heat * part);
+                b.gone += dt;
+            }
+        }
+        self.bangs.retain(|b| b.gone < 1e-3 * spec.bangs.lasts);
 
         // The collectors.
         for (b, node) in self.collectors.iter_mut().enumerate() {
@@ -752,6 +851,8 @@ impl<T: Real> Engine<T> {
             let swift = wheel / (2.0 * ideal).sqrt().max(1.0);
             let work = mass * ideal * spec.turbo.efficiency * (1.0 - ((swift - 0.7) / 0.7).powi(2)).max(0.0);
             let heat = mass * gas.enthalpy(room.t);
+            let strong = (spec.noise.turbine * mass).powi(2);
+            rough[0] = (rough[0].0 + strong, rough[0].1 + strong * pace(0.6 * wheel, 0.1e-3 * spec.turbo.turbine));
             t.room.gain([into[0] - mass, into[1] - heat, into[2] - mass * room.y], dt);
             let (energy, burnt) = (heat - work, mass * room.y);
             behind.feed(mass, energy, burnt);
@@ -788,11 +889,17 @@ impl<T: Real> Engine<T> {
             let lift = 0.56 * head.max(-0.3) * tip * tip;
             let cp = Gas::<f64>::mix(0.0).cp(t1);
             let ratio = power((1.0 + lift / (cp * t1)).max(0.3), 3.5);
-            t.charge += dt * 0.45 * round(1e-3 * p.bore) / (1e-3 * spec.turbo.charge) * (p1 * ratio - plenum.p);
+            // (The cooler's core is fine enough to hold the air back by friction alone, some 5 kPa of it at full load:
+            // without it the charge pipe and the plenum would go on swinging at idle.)
+            let cooler = 5e3 * t.charge / t.best;
+            t.charge += dt * 0.45 * round(1e-3 * p.bore) / (1e-3 * spec.turbo.charge) * (p1 * ratio - plenum.p - cooler);
             t.charge = t.charge.clamp(-0.3 * t.best, 2.0 * t.best);
-            // The pop-off valve lets so much back round to the compressor's inlet that it never surges.
-            let needs = if spec.turbo.popoff > 0.5 { (0.95 - x).max(0.0) * t.best * t.speed / full * rho / 1.18 } else { 0.0 };
-            t.round = (t.round + (0.15 * needs * dt / 1e-3).min(needs) - t.round * dt / 0.05 * (x > 1.0) as u8 as f64).clamp(0.0, t.best);
+            // The pop-off valve lets so much back round to the compressor's inlet that it never surges: what the engine
+            // takes too little. (It goes by that, and not by the compressor's own flow, which swings when the valve
+            // moves: the two would keep each other at it.)
+            let takes_in = -gained[0];
+            let needs = if spec.turbo.popoff > 0.5 { (0.95 * t.best * t.speed / full * rho / 1.18 - takes_in).max(0.0) } else { 0.0 };
+            t.round += (needs - t.round) * dt / if needs > t.round { 0.01 } else { 0.05 };
             drawn_in = drawn(self.duct.face(Side::Finish), self.duct.bore(Side::Finish), t.charge - t.round);
             self.duct.end(Side::Finish, drawn_in);
             let takes = t.charge.abs() * lift.max(0.0) / spec.turbo.efficiency;
@@ -820,19 +927,22 @@ impl<T: Real> Engine<T> {
             tail.end(Side::Finish, f);
             let change = (mouth.flow - self.was.tails[k]) / dt;
             self.was.tails[k] = mouth.flow;
-            self.thin[3 * k].put(change);
-            self.thin[3 * k + 1].put(mouth.flow / tail.bore(Side::Finish));
-            self.thin[3 * k + 2].put(tail.cell(tail.n - 1).3);
+            self.thin[EACH * k].put(change);
+            self.thin[EACH * k + 1].put(mouth.flow / tail.bore(Side::Finish));
+            let t = tail.cell(tail.n - 1).3;
+            self.thin[EACH * k + 2].put(t);
+            self.thin[EACH * k + 3].put(rough[k].0.sqrt() * R * t / AIR.p);
+            self.thin[EACH * k + 4].put(rough[k].1 / rough[k].0.max(1e-30));
         }
         let w = self.duct.face(Side::Start);
         let f = self.inlet.meet(w, AIR, within);
         self.duct.end(Side::Start, f);
         let change = (self.inlet.flow - self.was.inlet) / dt;
         self.was.inlet = self.inlet.flow;
-        self.thin[3 * tails].put(change);
-        self.thin[3 * tails + 1].put(self.inlet.flow / self.duct.bore(Side::Start));
-        self.thin[3 * tails + 2].put(shaft.0);
-        self.thin[3 * tails + 3].put(shaft.1);
+        self.thin[EACH * tails].put(change);
+        self.thin[EACH * tails + 1].put(self.inlet.flow / self.duct.bore(Side::Start));
+        self.thin[EACH * tails + 2].put(shaft.0);
+        self.thin[EACH * tails + 3].put(shaft.1);
 
         // And everything a step on.
         for p in self.runners.iter_mut().chain(&mut self.primaries).chain(&mut self.secondaries).chain(&mut self.volute).chain(self.branch.iter_mut().map(|b| &mut b.0)).chain(&mut self.tails) {
@@ -879,4 +989,122 @@ pub fn full_speed(spec: &Spec) -> f64 {
     let ratio = 1.0 + spec.turbo.boost * 1e5 / AIR.p;
     let head = 1010.0 * AIR.t * (ratio.powf(0.2857) - 1.0);
     (head / 0.56).sqrt().max(50.0) / (0.5e-3 * spec.turbo.compressor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine(more: &str) -> Engine {
+        let text = format!("name = a\n[layout]\nfires = 0 180 360 540\n[block]\nbore = 86\nstroke = 60\n[running]\nidle = 2000\nlimit = 12000\n{more}");
+        let spec = Spec::read(&text).expect("an engine");
+        Engine::new(&spec, 1, 1)
+    }
+
+    fn held(e: &mut Engine, rpm: f64, pedal: f64, seconds: f64) -> Take {
+        let want = Want { rpm, pedal, fuel: 1.0 };
+        e.set(want);
+        let mut take = Take::default();
+        for _ in 0..(seconds * RATE / 480.0) as usize {
+            e.run(480, want, &mut take);
+        }
+        take
+    }
+
+    /// The swiftest change of the flow out of the tailpipe.
+    fn sharpest(take: &Take) -> f32 {
+        take.tail[0][0].iter().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    #[test]
+    fn charges_that_do_not_light_bang_while_the_exhaust_is_hot() {
+        let off = "charge = 30\n[fuel]\nfiring = 2\nmisses = 40\n[bangs]\nshare = 20\nchance = ";
+        let [quiet, loud] = ["0", "100"].map(|chance| {
+            let mut e = engine(&format!("{off}{chance}\n"));
+            held(&mut e, 8000.0, 1.0, 0.2);
+            assert!(e.glow > 0.5, "{}", e.glow);
+            let soon = held(&mut e, 8000.0, 0.0, 0.3);
+            held(&mut e, 8000.0, 0.0, 3.0);
+            assert!(e.glow < 0.4, "{}", e.glow);
+            assert!(e.sound());
+            sharpest(&soon)
+        });
+        assert!(loud > 1.3 * quiet, "{loud} against {quiet}");
+    }
+
+    #[test]
+    fn a_shift_up_cuts_the_sparks_and_one_down_gives_the_engine_some() {
+        let fuel = |blip: &str, from: f64, to: f64, pedal: f64| {
+            let mut e = engine(&format!("blip = {blip}\n[bangs]\nchance = 0\n"));
+            held(&mut e, from, pedal, 0.3);
+            // (A shift of 60 ms; the gauges are read once a cycle.)
+            for k in 1..=6 {
+                e.run(480, Want { rpm: from + (to - from) * k as f64 / 6.0, pedal, fuel: 1.0 }, &mut Take::default());
+            }
+            e.gauges.fuel
+        };
+        let (on, up) = (fuel("0", 11_000.0, 10_900.0, 1.0), fuel("0", 11_000.0, 8500.0, 1.0));
+        assert!(up < 0.1 * on, "{up} against {on}");
+        let (off, down) = (fuel("0", 8500.0, 11_000.0, 0.0), fuel("60", 8500.0, 11_000.0, 0.0));
+        assert!(down > 0.2 * on && down > 2.0 * off, "{down} against {off} and {on}");
+    }
+
+    #[test]
+    fn it_tells_how_rough_its_flow_is() {
+        let told = |valves: &str| {
+            let take = held(&mut engine(&format!("[noise]\nvalves = {valves}\n")), 8000.0, 1.0, 0.2);
+            let part = &take.tail[0][3][4800..];
+            (part.iter().map(|v| (v * v) as f64).sum::<f64>() / part.len() as f64).sqrt()
+        };
+        let (none, some, more) = (told("0"), told("0.1"), told("0.2"));
+        assert_eq!(none, 0.0);
+        // (It breathes some 0.15 m3/s of hot gas.)
+        assert!(some > 0.003 && some < 0.1, "{some}");
+        assert!((more / some - 2.0).abs() < 0.2, "{more} against {some}");
+    }
+
+    #[test]
+    fn however_much_bangs_the_gas_holds() {
+        let mut e = engine("[bangs]\nchance = 100\nshare = 100\n[exhaust]\nsecondary = 60\n");
+        held(&mut e, 11_000.0, 1.0, 0.1);
+        let mut take = Take::default();
+        // (The sparks cut at full load, time and again.)
+        for k in 0..120 {
+            e.run(240, Want { rpm: 11_000.0, pedal: 1.0, fuel: if k % 24 < 12 { 0.0 } else { 1.0 } }, &mut take);
+        }
+        assert!(e.sound() && take.tail[0][0].iter().all(|v| v.is_finite()));
+        // (No hotter than a flame gets, or hardly.)
+        assert!(take.tail[0][2].iter().all(|t| *t < 2700.0), "{}", take.tail[0][2].iter().fold(0.0f32, |m, v| m.max(*v)));
+    }
+
+    #[test]
+    fn a_run_that_goes_on_from_another_does_not_click() {
+        let mut a = engine("");
+        held(&mut a, 8000.0, 1.0, 0.3);
+        for every in [1, 3] {
+            let mut b = Engine::<f64>::new(&a.spec, every, 2);
+            b.follow(&a);
+            let mut take = Take::default();
+            b.run(4800, Want { rpm: 8000.0, pedal: 1.0, fuel: 1.0 }, &mut take);
+            for x in [&take.tail[0][0], &take.inlet[0]] {
+                let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!(peak(&x[..240]) < 1.4 * peak(&x[960..]), "{every}: {} and {}", peak(&x[..240]), peak(&x[960..]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_turbocharged_engine_idles_without_a_swing() {
+        let spec = Spec::read(include_str!("../../../engines/f1-2026-v6-turbo.txt")).expect("an engine");
+        let want = Want { rpm: spec.running.idle, pedal: 0.0, fuel: 1.0 };
+        let mut e = Engine::<f32>::new(&spec, 1, 1);
+        e.set(want);
+        e.run((2.0 * RATE) as usize, want, &mut Take::default());
+        let mut take = Take::default();
+        e.run(RATE as usize, want, &mut take);
+        // (The inlet's stream, hundredths of a second together: what the ear would have as a boom.)
+        let slow: Vec<f32> = take.inlet[1].chunks(480).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect();
+        let (low, high) = slow.iter().fold((f32::MAX, f32::MIN), |m, v| (m.0.min(*v), m.1.max(*v)));
+        assert!(high - low < 0.1, "{low} to {high} m/s");
+    }
 }

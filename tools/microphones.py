@@ -1,15 +1,16 @@
-# python microphones.py <engine.txt> <out folder> <name>=<reference.csv>...: what each channel of some recordings makes
+# python microphones.py <engine.txt> <out folder> <name>=<reference.csv>[@<spread>]...: what each channel of some recordings makes
 # of a simulated engine, as microphone files for engine-sim and engine-lab. From the repository's folder, with
 # engine-sim built (cargo build --release) and numpy. The references: sound-lab reference <bank.txt> <channel> <out.csv>.
 # For the 2026 V6:
-#   python tools/microphones.py engines/f1-2026-v6-turbo.txt data/microphones on_board_left=data/reference/onboard_0.csv
-#     on_board_right=data/reference/onboard_1.csv exhaust_on_board=data/reference/exhaust.csv
+#   python tools/microphones.py engines/f1-2026-v6-turbo.txt data/microphones on_board_left=data/reference/onboard_0.csv@20
+#     on_board_right=data/reference/onboard_1.csv@20 exhaust_on_board=data/reference/exhaust.csv@7
 #
 # The engine runs at every speed the recordings have, on the pedal. A channel hears its exhaust, its air inlet and each
 # cylinder's blows through the structure, each by a smooth response of its own, and all by one fine response (16 points
 # an octave: what stands about a microphone makes notches 20 dB deep and a few per cent wide). Fitted on every other
 # 2 % step of speed, judged on those between, from 100 to 3300 Hz. Over that, and for the noise between the
-# lines, third octaves are matched at full quality.
+# lines, third octaves are matched at full quality. The references have no phases: over how many milliseconds a
+# channel spreads what it hears (20 at most; 7 if nothing is said) is judged by how peaked the recordings are.
 #
 # Each channel is also fitted with no engine at all: one pulse a cycle in place of the sources. A channel where that does
 # as well says nothing of whether the simulated engine is right, only what the channel does to it.
@@ -209,14 +210,14 @@ def scales(lines):
     return [np.sqrt(np.mean(abs(x[..., 2:30]) ** 2)) for x in (lines[:, 0], lines[:, 1], lines[:, 2:])]
 
 
-def text(name, responses, near):
+def text(name, responses, near, spread):
     out = '# What a channel of some recordings makes of the simulated engine: made by tools/microphones.py.\n' + f'name = {name}\n'
     for s in SOURCES:
         out += f'{s} = ' + ' '.join(f'{f:.0f}:{v:.1f}' for f, v in zip(*responses[s])) + '\n'
-    return out + 'nearer = ' + ' '.join(f'{v:.3g}' for v in near) + '\n'
+    return out + 'nearer = ' + ' '.join(f'{v:.3g}' for v in near) + '\n' + f'spread = {spread:g}\n'
 
 
-def finish(name, path, channel, mix, recorded, points, lines_scale, engine, folder):
+def finish(name, path, spread, channel, mix, recorded, points, lines_scale, engine, folder):
     """Carry a fitted channel's responses on over 3300 Hz and to the noise, and write it."""
     fine, e, s, i, near = channel.split(mix)
     within = GRID < 3300
@@ -259,7 +260,7 @@ def finish(name, path, channel, mix, recorded, points, lines_scale, engine, fold
         return {b: np.exp(np.median(np.log(np.maximum(v, 1e-30)), 0)) for b, v in out.items()}
 
     with open(path, 'w', encoding='utf8') as out:
-        out.write(text(name, r, near))
+        out.write(text(name, r, near, spread))
     lines, noise = simulate(engine, some, folder, path)
     first = at()
     for _ in range(12):
@@ -278,7 +279,7 @@ def finish(name, path, channel, mix, recorded, points, lines_scale, engine, fold
             r['turbo'][1] -= np.exp(-(np.log(f / b) / 0.2) ** 2) * np.clip(10 * np.log10(turbo / (0.25 * rn)), 0, 6)
             r['noise'][1][j] += 0.8 * np.clip(10 * np.log10(max(rn - other - min(turbo, 0.25 * rn), 0.03 * rn) / grain), -10, 10)
     with open(path, 'w', encoding='utf8') as out:
-        out.write(text(name, r, near))
+        out.write(text(name, r, near, spread))
     now = bands(*simulate(engine, some, folder, path))
     print('   by third octave, simulated against recorded (dB): ' + '  '.join(f'{b:.0f} Hz {10 * np.log10(now[b][2:].sum() / now[b][:2].sum()):+.1f}' for b in sorted(now)))
 
@@ -288,7 +289,8 @@ def main():
         sys.exit('microphones.py <engine.txt> <out folder> <name>=<reference.csv>...')
     engine, out = sys.argv[1:3]
     os.makedirs(out, exist_ok=True)
-    channels = {a.split('=')[0]: reference(a.split('=', 1)[1]) for a in sys.argv[3:]}
+    asked = {a.split('=')[0]: a.split('=', 1)[1].partition('@') for a in sys.argv[3:]}
+    channels = {name: reference(a[0]) for name, a in asked.items()}
     # (Slow part-throttle points are left out: the recordings that have them are of other kinds.)
     points = sorted({p for r in channels.values() for p in r if p[1] in PEDALS and speed(p[0]) > 7200})
     with tempfile.TemporaryDirectory() as folder:
@@ -307,7 +309,7 @@ def main():
                 if x is lines:
                     channel, best = fitted, mix
             print(f'{name}: at the speeds between, {say[0]:.1f} dB from the recorded harmonics; with no engine, one pulse a cycle, {say[1]:.1f} dB', flush=True)
-            finish(name.replace('_', ' ').capitalize(), os.path.join(out, name + '.txt'), channel, best, recorded, points, size, engine, folder)
+            finish(name.replace('_', ' ').capitalize(), os.path.join(out, name + '.txt'), float(asked[name][2] or 7), channel, best, recorded, points, size, engine, folder)
 
 
 main()

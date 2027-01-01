@@ -5,6 +5,9 @@ name = F1 2005 V10
 [layout]
 fires = 0 90 144 234 288 378 432 522 576 666
 bank = 1 2 1 2 1 2 1 2 1 2
+# (Tuned pipes, near enough as long as each other.)
+longer = 6 0 -8 3 -4 9 5 -6 0 -3
+richer = 2 -2 1 -2 2 -1 -1 1 -2 2
 
 [block]
 bore = 96
@@ -46,9 +49,12 @@ airbox = 0
 lambda = 0.88
 middle = 9
 lasts = 34
-firing = 4
+firing = 5
+late = 20
+misses = 5
 idle = 12
 
 [running]
 idle = 5000
 limit = 19000
+blip = 55

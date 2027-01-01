@@ -78,7 +78,7 @@ pub fn steady<T: Real>(spec: &Spec, every: usize, want: Want, settle: f64, cycle
     let cycle = 120.0 / want.rpm;
     let mut take = Take::default();
     let length = ((cycles as f64 + 1.2) * cycle * RATE) as usize;
-    if every <= 2 {
+    if every == 2 {
         coarse.run(length, want, &mut take);
         return (take, coarse.gauges);
     }

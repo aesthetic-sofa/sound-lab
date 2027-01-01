@@ -838,6 +838,27 @@ fn nearest(a: &[f64], b: &[f64], weight: &[f64]) -> f64 {
     best.1
 }
 
+/// What each end's tables of each throttle have in common. (A harmonic
+/// none of them has, above 11.5 kHz, as the highest two dozen they have.)
+fn usual(tables: &[Vec<Table>; 3]) -> [[Vec<f64>; 2]; 3] {
+    [0, 1, 2].map(|c| {
+        [0, 1].map(|end| {
+            let t = &tables[c];
+            let Some(edge) = (if end == 0 { t.first() } else { t.last() }).map(|x| x.rpm) else {
+                return vec![0.0; K];
+            };
+            let near: Vec<&Table> = t.iter().filter(|x| (x.rpm / edge).ln().abs() <= 0.15).collect();
+            let mut all: Vec<f64> = (0..K).map(|k| near.iter().map(|x| x.detail[k]).sum::<f64>() / near.len() as f64).collect();
+            if let Some(top) = (0..K).rev().find(|k| near.iter().any(|x| x.detail[*k] != 0.0)) {
+                let from = top.saturating_sub(23);
+                let mean = all[from..=top].iter().sum::<f64>() / (top - from + 1) as f64;
+                all[top + 1..].iter_mut().for_each(|v| *v = mean);
+            }
+            all
+        })
+    })
+}
+
 impl Engine {
     /// `like`: another channel's engine, whose tables' shifts along
     /// the cycle are taken (the channels then keep their timing to
@@ -1006,24 +1027,7 @@ impl Engine {
                 laid.push(i);
             }
         }
-        // What each end's tables have in common. (A harmonic none of them
-        // has, above 11.5 kHz, as the highest two dozen they have.)
-        let usual = [0, 1, 2].map(|c| {
-            [0, 1].map(|end| {
-                let t = &tables[c];
-                let Some(edge) = (if end == 0 { t.first() } else { t.last() }).map(|x| x.rpm) else {
-                    return vec![0.0; K];
-                };
-                let near: Vec<&Table> = t.iter().filter(|x| (x.rpm / edge).ln().abs() <= 0.15).collect();
-                let mut all: Vec<f64> = (0..K).map(|k| near.iter().map(|x| x.detail[k]).sum::<f64>() / near.len() as f64).collect();
-                if let Some(top) = (0..K).rev().find(|k| near.iter().any(|x| x.detail[*k] != 0.0)) {
-                    let from = top.saturating_sub(23);
-                    let mean = all[from..=top].iter().sum::<f64>() / (top - from + 1) as f64;
-                    all[top + 1..].iter_mut().for_each(|v| *v = mean);
-                }
-                all
-            })
-        });
+        let usual = usual(&tables);
         let mut engine = Self { response, tilt: fit.tilt.clone(), level, low, tables, turns, beyond: Beyond::Lent, usual };
         // The levels were fitted in dB, where the few loud harmonics
         // count as the many faint: set right by the power. (The line
@@ -1044,6 +1048,41 @@ impl Engine {
             }
         }
         engine
+    }
+
+    /// Have the tables say what their recordings have to the letter, each
+    /// harmonic as strong as in the gathering the table is from: where
+    /// nothing in the recordings is chance, another car's or the
+    /// broadcast's, as a simulated engine's are, all a fit takes away is
+    /// the engine's own.
+    pub fn exactly(&mut self, templates: &[Template]) {
+        for c in 0..3 {
+            let mut mix = [0.0; 3];
+            mix[c] = 1.0;
+            let over: Vec<Vec<f64>> = self.tables[c]
+                .iter()
+                .map(|table| {
+                    let Some(t) = templates.iter().filter(|t| t.class == c && t.rpm == table.rpm).max_by_key(|t| t.n) else { return Vec::new() };
+                    let has = (0..K).rev().find(|k| t.power[*k] > 0.0).map_or(0, |k| k + 1);
+                    (1..=has)
+                        .map(|k| match (t.power[k - 1], self.harmonic(k, t.rpm, mix, Phases::Recorded).0) {
+                            (is, was) if is > 0.0 && was > 0.0 => 10.0 * is.log10() - 20.0 * was.log10(),
+                            _ => 0.0,
+                        })
+                        .collect()
+                })
+                .collect();
+            for (table, over) in self.tables[c].iter_mut().zip(over) {
+                table.detail.iter_mut().zip(&over).for_each(|(d, o)| *d += o);
+                // (Above all it has, as the highest two dozen.)
+                let (has, above) = table.detail.split_at_mut(over.len());
+                let top = &has[has.len().saturating_sub(24)..];
+                if !top.is_empty() {
+                    above.fill(top.iter().sum::<f64>() / top.len() as f64);
+                }
+            }
+        }
+        self.usual = usual(&self.tables);
     }
 
     /// A throttle's level (dB) at an rpm.

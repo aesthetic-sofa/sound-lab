@@ -16,10 +16,17 @@ The window, from this folder:
 
     cargo run --release -p engine-lab
 
-*Run* plays the engine live; the sliders on the left change it while it runs. Live, the gas is computed in coarse steps
-(some 0.5 s of computing for a second of sound on a Ryzen 5800H), with the highs the coarse steps lose put back by a
-fixed curve. What is to be judged closely is better made as a run in fine steps, further down. *Record the engine and
-make its bank* does all of what follows here.
+*Run* plays the engine live; the sliders on the left change it while it runs. The ears begin at the exhaust, as the
+recordings' microphone had it, or behind the car where there is no such file; the lists at the top move them to the
+airbox, ahead of the air inlet, and so on. Live, the gas is computed in coarse steps (some 0.5 s of computing for a
+second of sound on a Ryzen 5800H). Those lose most of the turbulence above 2 kHz, so the engine tells how much of its
+flow is turbulent at each instant and how quick its eddies are, and the listener makes that noise itself; what the notes
+lose is put back by a fixed curve (both from `examples/dull.rs`). What is to be judged closely is better made as a run
+in fine steps, further down. *Record the engine and make its bank* does all of what follows here.
+
+A lap follows a table of time, rpm and throttle. If it also has the engine's own torque and the most it could give there
+(`torque` and `max_torque`, as the laps in `data` have), the engine follows those instead: with the driver's pedal up it
+may be working hard to charge the battery, or not at all.
 
 From the command line:
 
@@ -27,13 +34,35 @@ From the command line:
     target/release/engine-sim record engines/f1-2030-v8-turbo.txt out/simulated/v8_2030 4 data/microphones/on_board_left.txt+data/microphones/on_board_right.txt data/microphones/exhaust_on_board.txt
     target/release/sound-lab simulated <bank.json> <its engine's list> <its exhaust's list> out/simulated/v8_2030/on_board_left.txt out/simulated/v8_2030/exhaust_on_board.txt <new bank.json>
 
-The 4 is the steps the gas is computed in for a sample of sound. Through the recordings' channels 4 and 8 are alike to
-0.7 dB in every band. For the places outside the car take 8: at the tailpipe that is within 1.6 dB of 16 steps at all
-frequencies, where 4 lose 2 dB at 3 kHz and 17 at 11 kHz.
+The 4 is the steps the gas is computed in for a sample of sound. Behind the exhaust and at the airbox, pedal down and
+up, the 2026 V6 in 4 steps is within 1.2 dB of itself in 8 in every octave to 11 kHz, and live, in one step, within 2.5
+dB but for the one at 1 kHz at the airbox (4 dB). Engines without a turbine come less close live: off the pedal the 2005
+V10 lacks 10 to 17 dB at 1 and 2 kHz there. In 4 steps it is within 2.5 dB.
 
 The new bank has the simulated engine and exhaust, each as loud at full throttle as the one it replaces; the plank,
 transmission, kerbs and wind stay. `engine-sim places <engine>` lists the microphones outside the car: ahead of the air
 inlet, at the airbox, behind the exhaust and so on.
+
+## What makes it rough
+
+An engine whose cylinders and cycles are all alike, in air without turbulence, sounds like an organ: right on average in
+every harmonic, and dead. This one was that at first. What was added, and where its numbers are:
+
+- **Turbulence** (`[noise]`). The flow through each valve and through the turbine breathes with its eddies, so the noise
+  swells and dies with every pulse. This is the fuzz on the notes; in AngeTheGreat's Engine Simulator a random jitter of
+  each pulse does the same work. The tailpipe's mouth throws out the eddies the stream carries.
+- **No two alike.** The primaries' lengths and the mixtures differ a little (`longer`, `richer`), and each cycle's burning
+  from the last (`[uneven]`). The notes between the multiples of three are made of this: with equal pipes they are 20 to
+  30 dB too weak.
+- **Off the pedal another engine** (`firing`, `late`, `misses` in `[fuel]`, `charge` in `[running]`): every second cylinder
+  fires, a little and 28 degrees late, so it is still burning when the valve opens; some firings fail.
+- **Bangs** (`[bangs]`): a charge that did not light may go off in the hot exhaust. On an upshift the sparks are cut, on a
+  downshift the engine gives itself a burst of fuel (`blip`); both are known from how fast the revs change. The road
+  cars have none.
+- **The gears' noise** (`gears` in `[structure]`), which stays when the load goes.
+
+The sizes are guesses within what the literature has, chosen so that the noise, the pulsing and the notes between lie
+where the recordings have them.
 
 ## Another engine
 
@@ -71,11 +100,36 @@ car or track is as far off as that whatever makes the sound.
 held out), for it has the multiples of three that a bank of three evenly firing cylinders makes.
 
 **Off the pedal** the recordings keep the harmonics they have on it, 2 dB apart on board at the same speed, and the
-exhaust's multiples of three lead the others by 15 dB. So at least one whole bank goes on firing evenly, braking or not,
-which fits an engine that charges the battery. `charge` in the V6's file holds 15 % of the pedal for it,
-some 90 to 115 kW on 20 to 29 kg/h, within what the rules let an engine burn at that power (C5.2.5). How loud that is
-the recordings cannot say: the broadcast evens out their loudness. The simulated banks are therefore quieter off the
-pedal than those made from recordings, by what the simulation has for it.
+exhaust's multiples of three lead the others by 15 dB: a whole bank goes on firing evenly. Three of the V6's six
+cylinders do so here, on 12 to 16 kg/h, for some 20 kW: within what the rules allow at that power (C5.2.5). How loud
+that is the recordings cannot say, for the broadcast evens out their loudness. The simulated banks are therefore quieter
+off the pedal than those made from recordings, by what the simulation has for it: 10 to 11 dB on board, 8 to 9 at the
+exhaust.
+
+How far the throttles stay open then (`charge`, 30 %) is the middle of what the simulator's own engine is asked for. In
+five sessions of December 2026 (`powerunit.ice.normalised_demand`, pedal up) the median was some 0.8 under 7000 rpm, 0.5
+at 8500 to 10 000, 0.2 at 10 000 to 11 500 and nought above, and anything from nought to one at any speed. The player is
+told the engine's torque and picks its sound by that, so a bank need not know; but with nothing asked for, its engine is
+still the one at 30 %, a little too loud.
+
+**As a listener would hear it.** Averages hide what makes an engine sound alive, so 99 measures were taken of each
+state of a lap (on the pedal, off it, at the lift and at shifts): noise between the notes and its pulsing, likeness of
+one cycle to the next, roughness, bangs, spectrum. In halves of the spread the real recordings have among themselves,
+with 1 the edge of it, the mean distance is:
+
+| | full | lift | off the pedal | downshift | upshift | all |
+|---|---|---|---|---|---|---|
+| real recordings among themselves | | | | | | 0.4 to 0.8 |
+| on board, left | 0.64 | 1.20 | 0.78 | 1.76 | 0.78 | 1.02 |
+| on board, right | 0.71 | 1.15 | 0.79 | 1.82 | 0.98 | 1.08 |
+| exhaust on board | 0.77 | | 0.75 | 1.19 | 0.91 | 0.90 |
+| its bank, engine | 0.64 | 1.38 | 1.44 | 1.52 | 0.66 | 1.06 |
+| its bank, exhaust | 0.70 | 1.61 | 1.34 | 1.66 | 0.84 | 1.14 |
+| behind the exhaust | 2.27 | | 2.00 | 2.23 | 1.98 | 2.12 |
+
+On a downshift it is mostly the bangs, sharper than in the recordings; at the lift, the loudness the broadcast evens out.
+Behind the exhaust, where nothing was fitted, the engine is further off than through a recording's channel: sharper, with
+less rumble under 250 Hz. Some of that is the microphone's own, wind and the broadcast's limiter; how much is not known.
 
 **The places outside the car** rest on acoustics alone. Nothing recorded there was used or compared.
 
@@ -90,10 +144,13 @@ pedal than those made from recordings, by what the simulation has for it.
 - A metre from the tailpipe the V6 makes some 127 dB at full throttle; what was found in the literature is 128 to 134.
   The banks are not touched by this, for they are made as loud as the ones they replace.
 - The pipes are one-dimensional: no cross modes in the plenum or the tailpipe, which begin near 3 kHz.
-- No knock, no misfires, no valve bounce, no gear whine; the last is the gearbox layer's.
+- Live, a V10 or V8 without a turbine is duller off the pedal than in a run (see above).
+- No knock, no valve bounce, no gear whine; the last is the gearbox layer's.
+- The player gives each harmonic a wander of its own. So noise that swells with each pulse is steady in a bank, and single
+  bangs are lost: a lap rendered straight from the engine (*Make a run*) is rougher than the same lap from its bank.
 - The microphone files are made from recordings, so they stay in `data`, which is not published. Without them the window
   and the program have the places alone.
 
 To fit the channels again, or those of other recordings:
 
-    python tools/microphones.py engines/f1-2026-v6-turbo.txt data/microphones on_board_left=data/reference/onboard_0.csv on_board_right=data/reference/onboard_1.csv exhaust_on_board=data/reference/exhaust.csv
+    python tools/microphones.py engines/f1-2026-v6-turbo.txt data/microphones on_board_left=data/reference/onboard_0.csv@20 on_board_right=data/reference/onboard_1.csv@20 exhaust_on_board=data/reference/exhaust.csv@7

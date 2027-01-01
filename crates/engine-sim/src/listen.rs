@@ -16,18 +16,43 @@
 
 use crate::engine::{Take, RATE};
 use crate::mouth::{A, B};
-use crate::noise::Dice;
+use crate::noise::{Dice, Eddies};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use crate::spec::Spec;
 
 /// Speed of sound (m/s) and density (kg/m3) of the air about the car.
 const C: f64 = 346.0;
 const RHO: f64 = 1.184;
 
-/// What an engine run a step a sample lacks of one run in fine steps, in
-/// what leaves its exhaust (Hz, dB): the mean of three engines at two
-/// speeds each, a little under it where they differ most (see
-/// `examples/dull.rs`). At the inlet there is no such lack to speak of.
-const DULL: [(f64, f64); 9] = [(700.0, 0.0), (1000.0, 2.5), (1400.0, 4.5), (2000.0, 8.0), (2800.0, 12.0), (4000.0, 16.0), (5600.0, 17.0), (8000.0, 14.0), (16_000.0, 0.0)];
+/// What the notes of an engine run a step a sample lack of one run in fine
+/// steps, as they leave its exhaust (Hz, dB): the mean of some engines
+/// behind a turbine, and of some without one (see `examples/dull.rs`).
+const DULL: [&[(f64, f64)]; 2] = [
+    &[(700.0, 0.0), (1000.0, 1.5), (1400.0, 4.5), (2000.0, 7.5), (2800.0, 9.0), (4000.0, 9.0), (16_000.0, 0.0)],
+    &[(1000.0, 0.5), (1400.0, 1.5), (2000.0, 2.5), (2800.0, 6.0), (4000.0, 6.0), (8000.0, 4.0), (16_000.0, 0.0)],
+];
+/// And as they leave its inlet, without a compressor (behind one little
+/// else than its own noise is heard up there).
+const STIFLED: &[(f64, f64)] = &[(1000.0, 0.0), (1400.0, 1.5), (2000.0, 6.0), (2800.0, 10.0), (4000.0, 13.0), (5600.0, 12.0), (8000.0, 10.0), (11_200.0, 5.0), (16_000.0, 0.0)];
+
+/// The turbulence an engine loses on the way through its coarse pipes:
+/// noise as strong as the engine tells its own to be, and of eddies as quick
+/// (`Lost`), this much louder (dB) as it leaves the exhaust. Of one run a
+/// step a sample and of one run four; for each behind a turbine, and without
+/// one.
+const HISS: [[&[(f64, f64)]; 2]; 2] = [
+    [
+        &[(1000.0, 45.0), (1400.0, 60.5), (2000.0, 65.4), (2800.0, 69.3), (4000.0, 72.1), (5600.0, 74.0), (8000.0, 73.6), (11_200.0, 70.2), (16_000.0, 62.5), (20_000.0, 57.0)],
+        &[(2000.0, 50.0), (2800.0, 70.0), (4000.0, 80.3), (5600.0, 84.3), (8000.0, 85.0), (11_200.0, 86.5), (16_000.0, 86.0), (20_000.0, 84.5)],
+    ],
+    [
+        &[(2000.0, 50.0), (2800.0, 62.8), (4000.0, 67.0), (5600.0, 71.4), (8000.0, 73.0), (11_200.0, 70.2), (16_000.0, 62.5), (20_000.0, 57.0)],
+        &[(4000.0, 50.0), (5600.0, 77.3), (8000.0, 80.0), (11_200.0, 84.3), (16_000.0, 85.5), (20_000.0, 84.5)],
+    ],
+];
+/// A silencer's lets that much less of it out (dB).
+const SILENCED: f64 = 10.0;
 
 pub const SOURCES: [&str; 5] = ["exhaust", "jet", "inlet", "turbo", "structure"];
 
@@ -52,13 +77,24 @@ pub struct Mic {
 /// laying the simulated engine against the recording.
 ///
 /// In the jet's place stands all that lies between the recording's lines,
-/// whatever makes it (`noise` in the file): noise as strong as the
-/// cylinders' blows are just then. In the 2026 recordings its share on the
+/// whatever makes it (`noise` in the file): noise of each cylinder's own, as
+/// strong as its blows are just then. In the 2026 recordings its share on the
 /// pedal and off it is within 2 dB, as a jet's would not be.
-#[derive(Clone, Debug, Default)]
+///
+/// A response says how loud, not when. In the recordings the harmonics'
+/// phases are as if thrown by dice: the sound reaches such a microphone by
+/// many ways round the car. So each source's is spread over `spread` (ms).
+#[derive(Clone, Debug)]
 pub struct Fitted {
     pub responses: [Vec<(f64, f64)>; SOURCES.len()],
     pub nearer: Vec<f64>,
+    pub spread: f64,
+}
+
+impl Default for Fitted {
+    fn default() -> Self {
+        Self { responses: Default::default(), nearer: Vec::new(), spread: 7.0 }
+    }
 }
 
 impl Mic {
@@ -72,7 +108,7 @@ impl Mic {
         vec![
             Mic::new("In front of the air inlet", [p.inlet_x + 1.5, 0.0, p.inlet_z + 0.1], 0.0),
             Mic::new("At the airbox", [p.inlet_x - 0.15, 0.15, p.inlet_z - 0.07], 0.0),
-            Mic::new("Behind the exhaust", [p.tail_x - 0.9, p.tail_y + 0.6, p.tail_z + 0.35], 0.0),
+            Mic::new("Behind the exhaust", [p.tail_x - 0.9, p.tail_y + 0.6, p.tail_z + 0.35], 0.6),
             Mic::new("Beside the tailpipe's end", [p.tail_x + 0.1, p.tail_y + 0.14, p.tail_z + 0.05], 0.0),
             Mic::new("Trackside", [p.tail_x + 1.0, 8.0, 1.5], 0.9),
         ]
@@ -94,6 +130,8 @@ impl Mic {
             let number = |v: &str| v.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or(format!("line {}: not a number: {v}", k + 1));
             if key == "name" {
                 mic.name = value.to_string();
+            } else if key == "spread" {
+                fitted.spread = number(value)?.clamp(0.0, 20.0);
             } else if key == "nearer" {
                 fitted.nearer = value.split_whitespace().map(number).collect::<Result<_, _>>()?;
             } else if let Some(source) = SOURCES.iter().position(|s| *s == if key == "noise" { "jet" } else { key }) {
@@ -172,6 +210,47 @@ pub fn least(gain: impl Fn(f64) -> f64, taps: usize) -> Vec<f32> {
     fourier(&mut x, true);
     // (The last eighth fades, so that what is cut off makes no step.)
     (0..taps).map(|k| { let left = (taps - k) as f64 / (taps as f64 / 8.0); (x[k].0 * left.min(1.0)) as f32 }).collect()
+}
+
+/// The scattered filters made so far: each takes a twentieth of a second,
+/// and the live window makes its listeners anew while a slider moves.
+static WAYS: Mutex<Option<HashMap<(u64, u64), Arc<Vec<f32>>>>> = Mutex::new(None);
+
+/// Some of them, by their seeds, all at once.
+fn scatter(lasts: f64, seeds: &[u64]) -> Vec<Arc<Vec<f32>>> {
+    let held = |seed: &u64| WAYS.lock().ok()?.as_ref()?.get(&(lasts.to_bits(), *seed)).cloned();
+    std::thread::scope(|s| {
+        let made: Vec<_> = seeds.iter().map(|seed| match held(seed) { Some(way) => Ok(way), None => Err(s.spawn(move || Arc::new(scattered(lasts, *seed)))) }).collect();
+        seeds.iter().zip(made).map(|(seed, way)| {
+            let way = way.unwrap_or_else(|made| made.join().expect("only sums"));
+            if let Ok(mut ways) = WAYS.lock() {
+                ways.get_or_insert_with(HashMap::new).insert((lasts.to_bits(), *seed), way.clone());
+            }
+            way
+        }).collect()
+    })
+}
+
+/// A filter as loud at every frequency whose phases are thrown by dice:
+/// what many ways of many lengths do to a sound. It dies by a third part of
+/// itself every `lasts` ms or so.
+fn scattered(lasts: f64, seed: u64) -> Vec<f32> {
+    let tau = 1e-3 * lasts * RATE;
+    let taps = ((3.5 * tau) as usize / 64 * 64).max(1);
+    if taps < 64 {
+        return vec![1.0];
+    }
+    let n = 4 * taps.next_power_of_two();
+    let mut dice = Dice::new(seed);
+    let mut x: Vec<Turn> = (0..n).map(|k| Turn(if k < taps { dice.normal() * (-(k as f64) / tau).exp() } else { 0.0 }, 0.0)).collect();
+    // (To be both as loud everywhere and so short at once it is made the one and the other in turn, until it is both.)
+    for _ in 0..40 {
+        fourier(&mut x, false);
+        x.iter_mut().for_each(|v| { let s = v.size().max(1e-12); *v = Turn(v.0 / s, v.1 / s) });
+        fourier(&mut x, true);
+        x.iter_mut().enumerate().for_each(|(k, v)| *v = Turn(if k < taps { v.0 } else { 0.0 }, 0.0));
+    }
+    x[..taps].iter().map(|v| v.0 as f32).collect()
 }
 
 /// A filter run over a signal that comes piece by piece.
@@ -438,6 +517,31 @@ impl Roar {
     }
 }
 
+/// What a turbulent stream's own flow does at an open end: a share of it
+/// that comes and goes with the eddies, which the end gives out as it does
+/// the notes. Of eddies much smaller than the end as many push as pull.
+struct Swirl {
+    eddies: Eddies,
+    low: f64,
+    last: f64,
+}
+
+impl Swirl {
+    fn new(seed: u64) -> Self {
+        Self { eddies: Eddies::new(seed), low: 0.0, last: 0.0 }
+    }
+
+    /// The change (m3/s2) of that part of the flow of a stream at `u` (m/s)
+    /// out of an end `d` (m) wide.
+    fn next(&mut self, share: f64, u: f64, d: f64) -> f64 {
+        let flow = share * u * 0.25 * std::f64::consts::PI * d * d * self.eddies.next(u, d, 1.0 / RATE);
+        self.low += (1.0 - (-2.0 * std::f64::consts::PI * (3.0 * u.abs() / d).clamp(20.0, 0.3 * RATE) / RATE).exp()) * (flow - self.low);
+        let change = (self.low - self.last) * RATE;
+        self.last = self.low;
+        change
+    }
+}
+
 /// A band of noise about a frequency.
 struct Band {
     dice: Dice,
@@ -461,13 +565,40 @@ impl Band {
     }
 }
 
+/// The turbulence an engine told of, made anew.
+pub struct Lost {
+    eddies: Eddies,
+    /// Without a turbine on its way little of it is left over what its
+    /// eddies are made of: what that holds back (found with
+    /// `examples/dull.rs`, pedal down and up).
+    bare: bool,
+    slow: f64,
+}
+
+impl Lost {
+    pub fn new(spec: &Spec, seed: u64) -> Self {
+        Self { eddies: Eddies::new(seed), bare: !spec.turbocharged(), slow: 0.0 }
+    }
+
+    /// As `rough` (m3/s) as it was, its eddies passing as often (`pace`, Hz).
+    pub fn again(&mut self, rough: &[f32], pace: &[f32]) -> Vec<f32> {
+        rough.iter().zip(pace).map(|(rough, pace)| {
+            let v = *rough as f64 * self.eddies.under(*pace as f64, 1.0 / RATE, 1.0);
+            self.slow += (v - self.slow) * (1.0 - (-2.0 * std::f64::consts::PI * *pace as f64 / RATE).exp()).clamp(0.0, 1.0);
+            if self.bare { self.slow as f32 } else { v as f32 }
+        }).collect()
+    }
+}
+
 /// What a microphone hears of an engine, piece by piece.
 pub struct Listener {
     spec: Spec,
     gains: [f32; SOURCES.len()],
     /// For each tailpipe: the way of its sound, of its thrust's, of its
-    /// jet's and its turbine's.
-    tails: Vec<[Run; 4]>,
+    /// jet's, its turbine's, its flow's swirls' and of what coarse steps
+    /// have lost.
+    tails: Vec<[Run; 6]>,
+    hiss: Vec<Lost>,
     roars: Vec<Roar>,
     thrust: Vec<f64>,
     areas: Vec<f64>,
@@ -476,11 +607,15 @@ pub struct Listener {
     /// (each filter holds the past of one sound alone).
     edge: Run,
     mouth: Run,
-    /// A recording's channel: the turbine's tones go the whistle's way, and
-    /// noise goes with the blows, whose mean square this is.
+    swirls: Vec<Swirl>,
+    gulps: Swirl,
+    /// A recording's channel: the turbine's tones go the whistle's way.
     one: bool,
-    blown: f64,
-    grain: Dice,
+    /// Each cylinder has noise of its own that goes with its blows, whose
+    /// mean square this is; how near each is.
+    blown: Vec<f64>,
+    near: Vec<f32>,
+    grain: Vec<Dice>,
     breath: Roar,
     block: Vec<Run>,
     rush: [Band; 2],
@@ -492,17 +627,19 @@ pub struct Listener {
 }
 
 impl Listener {
-    pub fn new(spec: &Spec, mic: &Mic, seed: u64) -> Self {
-        Self::with(spec, mic, seed, &[])
-    }
-
-    /// A listener to an engine run a step a sample: the pipes' coarse cells
-    /// have dulled what comes out of them, and it is given back (`DULL`).
-    pub fn coarse(spec: &Spec, mic: &Mic, seed: u64) -> Self {
-        Self::with(spec, mic, seed, &DULL)
-    }
-
-    fn with(spec: &Spec, mic: &Mic, seed: u64, dull: &[(f64, f64)]) -> Self {
+    /// A listener to an engine run `every` steps a sample. Coarse pipes dull
+    /// what comes out of them and lose some of its turbulence, and both are
+    /// given back (`DULL`, `HISS`): eight steps lose nothing that matters.
+    pub fn new(spec: &Spec, mic: &Mic, seed: u64, every: usize) -> Self {
+        let bare = if spec.turbocharged() { 0 } else { 1 };
+        let dull = if every == 1 { DULL[bare] } else { &[] };
+        let stifled = if every == 1 && bare == 1 { STIFLED } else { &[] };
+        let coarse = every < 8;
+        let quiet = if spec.tailpipe.silencer > 0.0 { SILENCED } else { 0.0 };
+        let lost: Vec<(f64, f64)> = HISS[if every == 1 { 0 } else { 1 }][bare].iter().map(|p| (p.0, p.1 - quiet)).collect();
+        // (What is lost comes from the valves: as late as it takes to go through the pipes.)
+        let e = &spec.exhaust;
+        let behind = 1e-3 * (e.primary + e.secondary + spec.tailpipe.length + if spec.turbocharged() { spec.turbo.volute } else { 0.0 }) / 700.0 * RATE;
         let p = &spec.place;
         let count = if spec.turbocharged() { 1 } else if (spec.tailpipe.pipes as usize) >= spec.banks() { spec.banks() } else { 1 };
         let places: Vec<Place> = (0..count)
@@ -518,12 +655,16 @@ impl Listener {
         let all: Vec<Place> = places.iter().copied().chain([inlet, block]).collect();
         let first = all.iter().map(|s| apart(s.at, mic.at) / C * RATE).fold(f64::MAX, f64::min);
         let fitted = mic.fitted.as_ref();
-        let heard = |f: &Fitted, source: usize, scale: f64| -> Vec<f32> {
+        // (Each source of each channel comes by ways of its own; the same ones every time.)
+        let ways = mic.name.bytes().fold(7u64, |h, b| h.wrapping_mul(131).wrapping_add(b as u64));
+        let ways = fitted.map_or(Vec::new(), |f| scatter(f.spread, &(0..SOURCES.len() as u64).map(|k| ways.wrapping_add(k)).collect::<Vec<u64>>()));
+        let heard = |f: &Fitted, source: usize, scale: f64, more: &[(f64, f64)]| -> Vec<f32> {
             let points = &f.responses[source];
             if points.is_empty() {
                 return vec![0.0];
             }
-            least(|f| scale * respond(points, f) * if source == 0 { respond(dull, f) } else { 1.0 } / (1.0 + (f / 22_000.0).powi(16)).sqrt(), taps)
+            let loud = least(|f| scale * respond(points, f) * respond(more, f) / (1.0 + (f / 22_000.0).powi(16)).sqrt(), taps);
+            both(&loud, &ways[source])
         };
         let path = |from: Place, throws: bool, dull: &[(f64, f64)]| {
             let (taps, samples) = way(spec, from, mic, throws, taps, dull);
@@ -533,14 +674,18 @@ impl Listener {
             .iter()
             .map(|s| {
                 if let Some(f) = fitted {
-                    return [Run::new(heard(f, 0, 1.0)), Run::new(vec![0.0]), Run::new(heard(f, 1, 1.0)), Run::new(vec![0.0])];
+                    let hiss = if coarse { late(heard(f, 0, 1.0, &lost), behind) } else { vec![0.0] };
+                    return [Run::new(heard(f, 0, 1.0, dull)), Run::new(vec![0.0]), Run::new(heard(f, 1, 1.0, &[])), Run::new(vec![0.0]), Run::new(vec![0.0]), Run::new(hiss)];
                 }
                 let tone = path(*s, true, dull);
                 let push = (s.angle(mic.at).cos() / C) as f32;
                 let thrust = tone.iter().map(|v| v * push).collect();
                 // (The jet's roar is made behind the end; of its pattern the half is taken.)
                 let bare = path(*s, false, &[]);
-                [Run::new(tone.iter().map(|v| v * RHO as f32).collect()), Run::new(thrust), Run::new(bare.clone()), Run::new(bare)]
+                // (The swirls are made here, in steps that dull nothing.)
+                let swirl = path(*s, true, &[]).iter().map(|v| v * RHO as f32).collect();
+                let hiss = if coarse { late(path(*s, true, &lost).iter().map(|v| v * RHO as f32).collect(), behind) } else { vec![0.0] };
+                [Run::new(tone.iter().map(|v| v * RHO as f32).collect()), Run::new(thrust), Run::new(bare.clone()), Run::new(bare), Run::new(swirl), Run::new(hiss)]
             })
             .collect();
         // (Of an engine with more cylinders than the one the channel was fitted with, the others are taken as the last
@@ -554,12 +699,13 @@ impl Listener {
             }
         };
         // (A fitted channel has its turbocharger's sound with its inlet's place unknown: one response for both ends.)
-        let (whole, whistles) = match fitted {
-            Some(f) => (heard(f, 2, 1.0), heard(f, 3, 1.0)),
-            None => { let whole = path(inlet, true, &[]); (whole.clone(), whole) }
+        // (What coarse pipes dull is the engine's flow alone.)
+        let (drawn, whole, whistles) = match fitted {
+            Some(f) => (heard(f, 2, 1.0, stifled), heard(f, 2, 1.0, &[]), heard(f, 3, 1.0, &[])),
+            None => { let whole = path(inlet, true, &[]); (path(inlet, true, stifled), whole.clone(), whole) }
         };
         let to_block = match fitted {
-            Some(f) => heard(f, 4, 1.0 / (4.0 * std::f64::consts::PI)),
+            Some(f) => heard(f, 4, 1.0 / (4.0 * std::f64::consts::PI), &[]),
             None => path(block, false, &[]),
         };
         // (At a metre the structure's filter, of unit power, is as loud as the blows; the path is for a point.)
@@ -577,18 +723,22 @@ impl Listener {
         Self {
             gains: mic.gains.map(|g| 10f64.powf(g / 20.0) as f32),
             tails,
+            hiss: (0..if coarse { count as u64 } else { 0 }).map(|k| Lost::new(spec, seed + 101 + 1000 * k)).collect(),
             roars: (0..count).map(|k| Roar::new(seed + 31 + k as u64)).collect(),
             thrust: vec![0.0; count],
             areas: vec![area; count],
-            inlet: Run::new(whole.iter().map(|v| v * RHO as f32).collect()),
+            inlet: Run::new(drawn.iter().map(|v| v * RHO as f32).collect()),
             edge: Run::new(whole.iter().map(|v| v * metre).collect()),
             mouth: Run::new(whistles.iter().map(|v| v * metre).collect()),
+            swirls: (0..count).map(|k| Swirl::new(seed + 81 + k as u64)).collect(),
+            gulps: Swirl::new(seed + 91),
             one: fitted.is_some(),
-            blown: 0.0,
-            grain: Dice::new(seed + 71),
+            blown: vec![0.0; spec.cylinders()],
+            near: (0..spec.cylinders()).map(share).collect(),
+            grain: (0..spec.layout.fires.len() as u64).map(|k| Dice::new(seed + 71 + 1000 * k)).collect(),
             breath: Roar::new(seed + 41),
             block: if fitted.is_some() {
-                (0..spec.cylinders()).map(|k| Run::new(body.iter().map(|v| v * share(k)).collect())).collect()
+                vec![Run::new(body)]
             } else {
                 modes(spec, spec.cylinders()).iter().map(|m| Run::new(both(m, &body))).collect()
             },
@@ -610,7 +760,9 @@ impl Listener {
         self.inlet.follow(&other.inlet);
         self.mouth.follow(&other.mouth);
         self.edge.follow(&other.edge);
-        self.blown = other.blown;
+        if self.blown.len() == other.blown.len() {
+            self.blown.clone_from(&other.blown);
+        }
         self.block.iter_mut().zip(&other.block).for_each(|(a, b)| a.follow(b));
         if self.thrust.len() == other.thrust.len() {
             self.thrust.clone_from(&other.thrust);
@@ -664,12 +816,21 @@ impl Listener {
             }
             self.mouth.add(&whistle, &mut out[3]);
         }
+        // The noise of each cylinder's burning: it lasts as long as that and its dying away, some 2 ms.
+        // (So loud as is told when the blows are as hard as a turbocharged racing engine's at full load.)
+        let scale = db(s.structure.level) / 170.0;
+        let grains: Vec<Vec<f32>> = take.block.iter().zip(&mut self.blown).zip(&mut self.grain).map(|((blows, blown), dice)| {
+            blows[from..].iter().map(|b| {
+                *blown += ((*b as f64).powi(2) - *blown) / (0.002 * RATE);
+                (dice.normal() * blown.sqrt() * scale) as f32
+            }).collect()
+        }).collect();
         // The tailpipes: the sound of the flow's change and of the thrust's, and the jet.
         for (k, tail) in self.tails.iter_mut().enumerate() {
-            let [change, speed, heat] = &take.tail[k];
+            let [change, speed, heat, rough, pace] = &take.tail[k];
             tail[0].add(&change[from..], &mut out[0]);
             let area = self.areas[k];
-            let (mut push, mut jet) = (vec![0.0f32; n], vec![0.0f32; n]);
+            let (mut push, mut jet, mut swirl) = (vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]);
             let d = 2.0 * (area / std::f64::consts::PI).sqrt();
             for i in 0..n {
                 // (The stream at the mouth, its flow counted at the air's pressure.)
@@ -685,18 +846,26 @@ impl Listener {
                 let m = roar.speed / C;
                 let hot = 0.05 * ((t - 298.0) / 298.0).abs();
                 let power = s.noise.jet * 8e-5 * std::f64::consts::FRAC_PI_8 * d * d * RHO * roar.speed.powi(3) * (m.powi(5) + hot * m.powi(3));
+                swirl[i] = self.swirls[k].next(s.noise.mouth, u, d) as f32;
                 jet[i] = (roar.next((0.5 * roar.speed / d).max(60.0)) * (power * RHO * C * 4.0 * std::f64::consts::PI).sqrt()) as f32;
             }
             if self.one {
-                // (A whole cycle's blows and more: some 15 ms of them.)
-                for (i, j) in jet.iter_mut().enumerate() {
-                    let now: f64 = take.block.iter().map(|b| (b[from + i] as f64).powi(2)).sum();
-                    self.blown += (now - self.blown) / (0.015 * RATE);
-                    *j = (self.grain.normal() * self.blown.sqrt() * db(s.structure.level) / 170.0) as f32;
+                jet.fill(0.0);
+                if k == 0 {
+                    // (Of every cylinder alike: the noise of one alone would tick once a cycle.)
+                    let near = (self.near.iter().map(|v| v * v).sum::<f32>() / self.near.len().max(1) as f32).sqrt();
+                    for noise in &grains {
+                        jet.iter_mut().zip(noise).for_each(|(j, v)| *j += v * near);
+                    }
                 }
             }
             tail[1].add(&push, &mut out[0]);
             tail[2].add(&jet, &mut out[1]);
+            tail[4].add(&swirl, &mut out[1]);
+            if let Some(hiss) = self.hiss.get_mut(k) {
+                let lost = hiss.again(&rough[from..], &pace[from..]);
+                tail[5].add(&lost, &mut out[0]);
+            }
             if k == 0 && s.turbocharged() && !self.one {
                 // (In the path's measure a source at a metre is 4 pi strong.)
                 hum.iter_mut().for_each(|v| *v *= (4.0 * std::f64::consts::PI) as f32);
@@ -711,15 +880,24 @@ impl Listener {
             let u = (speed[from + i] as f64).abs().min(340.0);
             // (A push on the edge: power as the speed's sixth, a three thousandth of the stream's at the speed of sound.)
             let power = s.noise.inlet * 3e-4 * 0.5 * RHO * area * u.powi(3) * (u / C).powi(3);
-            *b = (self.breath.next((1.0 * u / d).max(60.0)) * (power * RHO * C / (4.0 * std::f64::consts::PI)).sqrt()) as f32;
+            let rough = RHO / (4.0 * std::f64::consts::PI) * self.gulps.next(s.noise.airbox, u, d);
+            *b = (rough + self.breath.next((1.0 * u / d).max(60.0)) * (power * RHO * C / (4.0 * std::f64::consts::PI)).sqrt()) as f32;
         }
         self.edge.add(&breath, &mut out[2]);
         // The structure.
-        // (So loud as is told when the blows are as hard as a turbocharged racing engine's at full load.)
-        let scale = db(s.structure.level) / 170.0;
-        for (run, blows) in self.block.iter_mut().zip(&take.block) {
-            let scaled: Vec<f32> = blows[from..].iter().map(|v| v * scale as f32).collect();
-            run.add(&scaled, &mut out[4]);
+        if self.one {
+            // (One way for all the cylinders, each as loud as it is near.)
+            let mut sum = vec![0.0f32; n];
+            for (blows, near) in take.block.iter().zip(&self.near) {
+                sum.iter_mut().zip(&blows[from..]).for_each(|(s, v)| *s += v * near * scale as f32);
+            }
+            self.block[0].add(&sum, &mut out[4]);
+        } else {
+            let rough = s.structure.rough as f32;
+            for ((run, blows), noise) in self.block.iter_mut().zip(&take.block).zip(&grains) {
+                let scaled: Vec<f32> = blows[from..].iter().zip(noise).map(|(v, n)| v * scale as f32 + rough * n).collect();
+                run.add(&scaled, &mut out[4]);
+            }
         }
         for (out, gain) in out.iter_mut().zip(self.gains) {
             out.iter_mut().for_each(|v| *v *= gain);
@@ -748,8 +926,8 @@ mod tests {
         let n = 4096;
         let wave: Vec<f32> = (0..n).map(|k| (0.05 * k as f32).sin()).collect();
         let still = vec![0.0f32; n];
-        let take = Take { tail: vec![[wave.clone(), still.clone(), vec![300.0; n]]], inlet: [wave.clone(), still.clone()], block: vec![wave.clone(), wave], shaft: [still.clone(), still.clone()], marks: vec![], rpm: still.clone(), pedal: still };
-        let parts = Listener::new(&spec, &mic, 1).apart(&take, 0);
+        let take = Take { every: 1, tail: vec![[wave.clone(), still.clone(), vec![300.0; n], still.clone(), still.clone()]], inlet: [wave.clone(), still.clone()], block: vec![wave.clone(), wave], shaft: [still.clone(), still.clone()], marks: vec![], rpm: still.clone(), pedal: still };
+        let parts = Listener::new(&spec, &mic, 1, 8).apart(&take, 0);
         let rms = |v: &[f32]| (v[1000..].iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / (n - 1000) as f64).sqrt();
         assert!((rms(&parts[0]) - 0.1 * 0.5f64.sqrt()).abs() < 2e-3, "{}", rms(&parts[0]));
         assert!([2, 4].iter().all(|k| rms(&parts[*k]) == 0.0));
@@ -764,12 +942,12 @@ mod tests {
         let wave = |a: f32, b: f32| -> Vec<f32> { (0..n).map(|k| a + b * (0.05 * k as f32).sin()).collect() };
         let take = |n: usize| {
             let cut = |x: Vec<f32>| x[..n].to_vec();
-            Take { tail: vec![[cut(wave(0.0, 9.0)), cut(wave(300.0, 50.0)), cut(wave(900.0, 0.0))]], inlet: [cut(wave(0.0, 1.0)), cut(wave(80.0, 5.0))], block: vec![cut(wave(0.0, 1.0)); 2], shaft: [cut(wave(9000.0, 0.0)), cut(wave(9000.0, 0.0))], marks: vec![], rpm: vec![0.0; n], pedal: vec![0.0; n] }
+            Take { every: 1, tail: vec![[cut(wave(0.0, 9.0)), cut(wave(300.0, 50.0)), cut(wave(900.0, 0.0)), cut(wave(0.05, 0.02)), cut(wave(5000.0, 2000.0))]], inlet: [cut(wave(0.0, 1.0)), cut(wave(80.0, 5.0))], block: vec![cut(wave(0.0, 1.0)); 2], shaft: [cut(wave(9000.0, 0.0)), cut(wave(9000.0, 0.0))], marks: vec![], rpm: vec![0.0; n], pedal: vec![0.0; n] }
         };
         let fitted = Mic::read("name = a\nexhaust = 100:0\njet = 100:10\ninlet = 100:0\nturbo = 100:5\nstructure = 100:0").expect("a microphone");
         for mic in Mic::places(&spec).iter().take(1).chain([&fitted]) {
-            let whole = Listener::new(&spec, mic, 1).apart(&take(n), 0);
-            let mut ear = Listener::new(&spec, mic, 1);
+            let whole = Listener::new(&spec, mic, 1, 1).apart(&take(n), 0);
+            let mut ear = Listener::new(&spec, mic, 1, 1);
             let mut pieces = ear.apart(&take(2048), 0);
             for (k, to) in [(1, 4096), (2, 8192)] {
                 let next = ear.apart(&take(to), 2048 * k);
@@ -798,6 +976,28 @@ mod tests {
         for (f, db) in [(1000.0, 4.66e-3), (4000.0, 29.7e-3), (8000.0, 105e-3)] {
             assert!((air(f) / db - 1.0).abs() < 0.08, "{f}: {}", air(f));
         }
+    }
+
+    #[test]
+    fn what_is_scattered_is_as_loud_everywhere_and_over_in_time() {
+        let x = scattered(7.0, 5);
+        let whole: f32 = x.iter().map(|v| v * v).sum();
+        assert!((whole - 1.0).abs() < 0.05, "{whole}");
+        // (Half of it in the first few milliseconds, none of it far over the rest.)
+        let soon: f32 = x[..(0.01 * RATE) as usize].iter().map(|v| v * v).sum();
+        assert!(soon > 0.5 * whole, "{soon}");
+        let most = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(most < 0.4, "{most}");
+        for f in [200.0, 1000.0, 4000.0, 12_000.0] {
+            let (mut a, mut b) = (0.0, 0.0);
+            for (k, v) in x.iter().enumerate() {
+                let turn = 2.0 * std::f64::consts::PI * f * k as f64 / RATE;
+                (a, b) = (a + *v as f64 * turn.cos(), b + *v as f64 * turn.sin());
+            }
+            let db = 10.0 * (a * a + b * b).log10();
+            assert!(db.abs() < 2.0, "{f}: {db}");
+        }
+        assert_eq!(scattered(0.0, 5), vec![1.0]);
     }
 
     #[test]

@@ -18,7 +18,7 @@ fn told<T: Real>(spec: &Spec, every: usize, want: Want) -> (Vec<f64>, f64, f64) 
     e.run((0.3 * RATE) as usize, want, &mut take);
     let took = t.elapsed().as_secs_f64() / 0.3;
     let t = Instant::now();
-    let _ = Listener::new(spec, &Mic::places(spec)[2], 1).hear(&take, 0);
+    let _ = Listener::new(spec, &Mic::places(spec)[2], 1, take.every).hear(&take, 0);
     let heard = t.elapsed().as_secs_f64() / 0.3;
     let l = lines(&take.tail[0][0], &take.marks);
     (l.line.iter().map(|a| 20.0 * f64::hypot(a.0, a.1).max(1e-9).log10()).collect(), took, heard)
