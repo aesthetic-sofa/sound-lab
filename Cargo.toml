@@ -6,3 +6,9 @@ edition = "2021"
 [profile.release]
 opt-level = 3
 debug = false
+
+[workspace]
+members = ["crates/*"]
+
+[profile.release.package.engine-sim]
+codegen-units = 1

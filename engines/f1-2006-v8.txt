@@ -1,0 +1,57 @@
+name = F1 2006 V8
+
+# The 2.4 l engines of 2006 to 2013: no turbocharger, a flat crank, an exhaust to each bank, 18 000 rpm.
+
+[layout]
+fires = 0 90 180 270 360 450 540 630
+bank = 1 2 1 2 1 2 1 2
+
+[block]
+heat = 0.8
+bore = 97
+stroke = 40.52
+rod = 111
+compression = 13
+
+[intake]
+pipe = 50
+mouth = 58
+diameter = 41.6
+lift = 13.5
+opens = 19
+closes = 64
+length = 180
+
+[exhaust]
+diameter = 32.4
+lift = 13
+opens = 64
+closes = 19
+primary = 400
+pipe = 48
+collector = 75
+secondary = 150
+
+[tailpipe]
+pipes = 2
+length = 600
+bore = 75
+mouth = 75
+
+[plenum]
+volume = 30
+duct = 350
+bore = 150
+mouth = 165
+airbox = 0
+
+[fuel]
+lambda = 0.88
+middle = 9
+lasts = 30
+firing = 4
+idle = 12
+
+[running]
+idle = 5000
+limit = 18000

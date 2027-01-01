@@ -1,0 +1,39 @@
+name = Road 5.0 V8, cross-plane
+
+# A cross-plane crank: each bank fires unevenly (90, 180, 270, 180), which is the burble.
+
+[layout]
+fires = 0 90 180 270 360 450 540 630
+bank = 1 2 2 1 2 1 1 2
+
+[block]
+bore = 92.2
+stroke = 92.7
+rod = 150.7
+compression = 12
+
+[exhaust]
+flow = 0.5
+primary = 480
+pipe = 44
+collector = 64
+secondary = 400
+
+[tailpipe]
+pipes = 2
+length = 2600
+bore = 64
+mouth = 64
+silencer = 16
+
+[plenum]
+volume = 6
+idle = 1.0
+
+[running]
+idle = 750
+limit = 7500
+inertia = 0.18
+
+[intake]
+flow = 0.52

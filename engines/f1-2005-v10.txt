@@ -1,0 +1,54 @@
+name = F1 2005 V10
+
+# The 3.0 l engines up to 2005: 90 degrees between the banks, five crank pins, 19 000 rpm.
+
+[layout]
+fires = 0 90 144 234 288 378 432 522 576 666
+bank = 1 2 1 2 1 2 1 2 1 2
+
+[block]
+bore = 96
+stroke = 41.4
+rod = 111
+compression = 12.5
+
+[intake]
+diameter = 40.4
+lift = 15.5
+opens = 19
+closes = 64
+length = 172
+
+[exhaust]
+diameter = 33
+lift = 14.1
+opens = 64
+closes = 19
+primary = 270
+pipe = 53
+collector = 90
+secondary = 150
+
+[tailpipe]
+pipes = 2
+length = 600
+bore = 90
+mouth = 90
+
+[plenum]
+volume = 35
+duct = 350
+bore = 165
+mouth = 180
+airbox = 0
+
+[fuel]
+lambda = 0.88
+middle = 9
+lasts = 34
+firing = 4
+idle = 12
+
+[running]
+idle = 5000
+limit = 19000

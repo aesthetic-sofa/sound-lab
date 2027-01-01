@@ -1,0 +1,74 @@
+name = F1 2026 V6 turbo
+
+[layout]
+fires = 0 90 240 330 480 570
+bank = 1 2 1 2 1 2
+
+[block]
+bore = 80
+stroke = 53.05
+rod = 120
+compression = 16
+heat = 0.55
+
+[intake]
+diameter = 34
+lift = 11
+opens = 5
+closes = 35
+length = 270
+pipe = 44
+mouth = 51
+
+[exhaust]
+diameter = 28.5
+lift = 10
+opens = 50
+closes = 5
+primary = 325
+pipe = 38
+collector = 50
+secondary = 200
+
+[tailpipe]
+length = 900
+bore = 110
+mouth = 110
+
+[turbo]
+boost = 1.55
+below = 7500
+nozzle = 11.5
+turbine = 95
+compressor = 105
+inertia = 7e-4
+
+[plenum]
+volume = 11
+duct = 1000
+bore = 90
+mouth = 150
+airbox = 8
+idle = 10
+
+[fuel]
+lambda = 1.4
+needs = 14
+heat = 41
+burnt = 0.98
+flow = 73.2
+flow_from = 10500
+middle = 9
+lasts = 18
+peaked = 1.7
+idle = 12
+firing = 2
+
+[running]
+idle = 4000
+limit = 13000
+# With the pedal up the recordings have the same harmonics as with it down (2 dB apart on board at the same speed), and
+# at the exhaust multiples of three lead by 15 dB: at least a whole bank fires evenly, at every speed and under braking
+# too, as if to charge the battery. How loud it is then they do not say, for the broadcast evens it out: this is the
+# least that fits them, more or less (see SIMULATION.md).
+charge = 15

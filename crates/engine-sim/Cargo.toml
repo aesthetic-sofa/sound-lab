@@ -1,0 +1,5 @@
+[package]
+name = "engine-sim"
+version = "0.0.1"
+edition = "2021"
+description = "An engine simulated from its dimensions, and how it sounds"

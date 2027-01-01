@@ -1,0 +1,49 @@
+name = Road 2.0 turbo four
+
+[layout]
+fires = 0 180 360 540
+bank = 1 1 1 1
+
+[block]
+bore = 86
+stroke = 86
+rod = 144
+compression = 9.8
+
+[exhaust]
+primary = 250
+pipe = 34
+collector = 48
+secondary = 60
+
+[tailpipe]
+length = 3200
+bore = 60
+mouth = 60
+silencer = 14
+
+[turbo]
+boost = 1.0
+below = 2200
+nozzle = 5
+entries = 1
+turbine = 48
+compressor = 56
+inertia = 2.5e-5
+gate = 24
+efficiency = 0.68
+volute = 120
+
+[plenum]
+volume = 3
+throttles = 1
+idle = 1.0
+
+[fuel]
+lambda = 0.95
+firing = 0
+
+[running]
+idle = 850
+limit = 6800
+inertia = 0.15

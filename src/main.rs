@@ -137,6 +137,75 @@ fn sources(list: &str) -> std::io::Result<(Vec<synth::Source>, f64)> {
     Ok((sources, rate))
 }
 
+/// One of a bank's engine layers: of the engine's (0) or the exhaust's (1) recordings, its name, how loud it is left and
+/// right, and what was fitted.
+struct Layer {
+    which: usize,
+    name: String,
+    out: [f64; 2],
+    engine: model::Engine,
+}
+
+/// The engine and the exhaust fitted to their lists of recordings, as a bank's layers; the recordings' rate; and how
+/// strong each is at full throttle at 0.9 of its highest revs. `exhaust`: the exhaust's level against the engine's
+/// (dB). `known`: the recordings say how loud the engine is at all revs (the simulated ones do; the real exhaust's do
+/// not).
+fn layers(lists: [&str; 2], exhaust: f64, known: bool) -> std::io::Result<(Vec<Layer>, f64, [f64; 2])> {
+    let mut engines: Vec<Layer> = Vec::new();
+    let mut powers = [0.0; 2];
+    let mut rate = 48_000.0;
+    for (which, list) in lists.into_iter().enumerate() {
+        let (sources, r) = sources(list)?;
+        rate = r;
+        let mut like: Option<usize> = None;
+        let channels = sources[0].x.len();
+        for c in 0..channels {
+            let templates = model::templates(&sources, rate, Some(c));
+            let fit = model::fit(&templates, sources.len(), &|_| true, 0);
+            let mut engine = model::Engine::new(&templates, &fit, rate, like.map(|k: usize| &engines[k].engine));
+            if which == 1 && !known {
+                // (The exhaust at idle is a film's, whose level says nothing, and the layer is levelled:
+                // as loud at idle as flat out, 2.6 dB under the onboard layers there, where off the pedal
+                // from 6500 rpm up, as judged by ear, it is 8.3 to 9.7 dB under them. So 6.4 dB down at
+                // idle, on and off the pedal.)
+                for c in [1, 2] {
+                    engine.low[c] = engine.low[c].or(Some((4013.0, engine.level_at(c, model::LINE) - 6.4)));
+                }
+            }
+            let size = if which == 0 { 1.0 } else { 10f64.powf(exhaust / 20.0) };
+            let (name, out) = match (which, channels, c) {
+                (0, 1, _) => ("engine".to_string(), [size, size]),
+                (0, _, 0) => ("engine, left".to_string(), [size, 0.0]),
+                (0, _, _) => ("engine, right".to_string(), [0.0, size]),
+                (_, 1, _) => ("exhaust".to_string(), [size, size]),
+                (_, _, 0) => ("exhaust, left".to_string(), [size, 0.0]),
+                _ => ("exhaust, right".to_string(), [0.0, size]),
+            };
+            eprintln!("{name}: tables {} full, {} part, {} off the pedal", engine.tables[0].len(), engine.tables[1].len(), engine.tables[2].len());
+            powers[which] += engine.power_at(0.9 * engine.covers(0).map_or(12_000.0, |c| c.1), 0) / channels as f64;
+            engines.push(Layer { which, name, out, engine });
+            like.get_or_insert(engines.len() - 1);
+        }
+    }
+    Ok((engines, rate, powers))
+}
+
+/// Layers as the bank's file has them, the engine's and the exhaust's each turned up by a gain.
+fn written(layers: &[Layer], gains: [f64; 2], known: bool) -> Vec<String> {
+    let drift = [(0.0, 0.6), (1.1, 1.4), (1.6, 1.4)];
+    // (What a real recording hides of the sound off the pedal, for its loudness was evened out; a simulated one has it.)
+    let unloaded = |u: model::Unloaded| if known { model::Unloaded { quiet: 0.0, rasp: 0.0, rumble: 0.0, dull: 0.0, swing: 0.0 } } else { u };
+    let lives = [
+        model::Life { grit: 1.0, lasting: model::BETWEEN, off: 1.0, drift, spells: 0.7, rough: 0.55, dip: 0.5, shifts: true, whine: -200.0, wheel: 7.15,
+            unloaded: unloaded(model::Unloaded { quiet: 2.0, rasp: 0.0, rumble: 6.0, dull: 0.5, swing: 0.0 }),
+            brap: model::Brap { chance: 0.0, high: (5.0, 11.0), lasts: (0.02, 0.065), lead: 0.045, stray: 0.0 }, levelled: false, own_pedal: false },
+        model::Life { grit: 1.0, lasting: model::BETWEEN, off: 1.0, drift, spells: 0.7, rough: 0.55, dip: 0.5, shifts: true, whine: -200.0, wheel: 7.15,
+            unloaded: unloaded(model::Unloaded { quiet: 3.0, rasp: 0.0, rumble: 3.0, dull: 2.0, swing: 1.3 }),
+            brap: model::Brap { chance: 1.0, high: (3.5, 8.0), lasts: (0.02, 0.065), lead: 0.045, stray: 0.6 }, levelled: !known, own_pedal: true },
+    ];
+    layers.iter().map(|l| bank::engine(&l.name, l.out.map(|v| gains[l.which] * v), &l.engine, &lives[l.which])).collect()
+}
+
 /// The wind fitted to the recordings of a list (each line: recording, its cycles, its timing feed), a voice for
 /// each channel.
 fn winds(list: &str) -> std::io::Result<Vec<wind::Voice>> {
@@ -2000,49 +2069,8 @@ fn main() -> std::io::Result<()> {
             let (_, level) = full(&args[10])?;
             let db = |v: f64| 10.0 * v.max(1e-30).log10();
             eprintln!("at full throttle: the engine {} dB, all else {:.1} dB", engine_level.iter().map(|l| format!("{:.1}", db(*l))).collect::<Vec<_>>().join(" and "), db(level));
-            let drift = [(0.0, 0.6), (1.1, 1.4), (1.6, 1.4)];
-            let lives = [
-                model::Life { grit: 1.0, lasting: model::BETWEEN, off: 1.0, drift, spells: 0.7, rough: 0.55, dip: 0.5, shifts: true, whine: -200.0, wheel: 7.15,
-                    unloaded: model::Unloaded { quiet: 2.0, rasp: 0.0, rumble: 6.0, dull: 0.5, swing: 0.0 },
-                    brap: model::Brap { chance: 0.0, high: (5.0, 11.0), lasts: (0.02, 0.065), lead: 0.045, stray: 0.0 }, levelled: false, own_pedal: false },
-                model::Life { grit: 1.0, lasting: model::BETWEEN, off: 1.0, drift, spells: 0.7, rough: 0.55, dip: 0.5, shifts: true, whine: -200.0, wheel: 7.15,
-                    unloaded: model::Unloaded { quiet: 3.0, rasp: 0.0, rumble: 3.0, dull: 2.0, swing: 1.3 },
-                    brap: model::Brap { chance: 1.0, high: (3.5, 8.0), lasts: (0.02, 0.065), lead: 0.045, stray: 0.6 }, levelled: true, own_pedal: true },
-            ];
-            let mut engines = Vec::new();
-            let mut rate = 48_000.0;
-            for (which, list) in [&args[2], &args[3]].into_iter().enumerate() {
-                let (sources, r) = sources(list)?;
-                rate = r;
-                let mut like: Option<model::Engine> = None;
-                let channels = sources[0].x.len();
-                for c in 0..channels {
-                    let templates = model::templates(&sources, rate, Some(c));
-                    let fit = model::fit(&templates, sources.len(), &|_| true, 0);
-                    let mut engine = model::Engine::new(&templates, &fit, rate, like.as_ref());
-                    if which == 1 {
-                        // (The exhaust at idle is a film's, whose level says nothing, and the layer is levelled:
-                        // as loud at idle as flat out, 2.6 dB under the onboard layers there, where off the pedal
-                        // from 6500 rpm up, as judged by ear, it is 8.3 to 9.7 dB under them. So 6.4 dB down at
-                        // idle, on and off the pedal.)
-                        for c in [1, 2] {
-                            engine.low[c] = engine.low[c].or(Some((4013.0, engine.level_at(c, model::LINE) - 6.4)));
-                        }
-                    }
-                    let size = if which == 0 { 1.0 } else { 10f64.powf(arg(12, -8.2) / 20.0) };
-                    let (name, out) = match (which, channels, c) {
-                        (0, 1, _) => ("engine".to_string(), [size, size]),
-                        (0, _, 0) => ("engine, left".to_string(), [size, 0.0]),
-                        (0, _, _) => ("engine, right".to_string(), [0.0, size]),
-                        (_, 1, _) => ("exhaust".to_string(), [size, size]),
-                        (_, _, 0) => ("exhaust, left".to_string(), [size, 0.0]),
-                        _ => ("exhaust, right".to_string(), [0.0, size]),
-                    };
-                    eprintln!("{name}: tables {} full, {} part, {} off the pedal", engine.tables[0].len(), engine.tables[1].len(), engine.tables[2].len());
-                    engines.push(bank::engine(&name, out, &engine, &lives[which]));
-                    like.get_or_insert(engine);
-                }
-            }
+            let (engines, rate, _) = layers([&args[2], &args[3]], arg(12, -8.2), false)?;
+            let engines = written(&engines, [1.0; 2], false);
             const N: usize = 4096;
             // The plank.
             let p = first(&args[4])?;
@@ -2089,6 +2117,26 @@ fn main() -> std::io::Result<()> {
 "#, engines.join(","));
             std::fs::write(&args[11], &text)?;
             eprintln!("{} written, {:.1} MB", args[11], text.len() as f64 / 1e6);
+        }
+        Some("simulated") => {
+            // simulated <bank.json> <its engine bank.txt> <its exhaust bank.txt> <engine bank.txt> <exhaust bank.txt>
+            // <out.json> [exhaust dB=-8.2]: a bank with its engine and exhaust taken from other recordings, those of
+            // a simulated engine (engine-sim record), and the rest left as it is: the plank, the transmission, the
+            // kerbs and the wind. Each of the two is made as loud at full throttle as the one it stands for.
+            let old = std::fs::read_to_string(&args[2])?;
+            let wrong = || std::io::Error::other(format!("{}: not a bank", args[2]));
+            let (from, to) = (old.find(r#""engines":["#).ok_or_else(wrong)? + 11, old.find(r#"],"ground":"#).ok_or_else(wrong)?);
+            let exhaust = args.get(8).and_then(|a| a.parse().ok()).unwrap_or(-8.2);
+            let (was, new) = std::thread::scope(|s| {
+                let was = s.spawn(|| layers([&args[3], &args[4]], exhaust, false).map(|l| l.2));
+                let new = layers([&args[5], &args[6]], exhaust, true);
+                (was.join().expect("the old bank's layers"), new)
+            });
+            let (was, (layers, _, is)) = (was?, new?);
+            let engines = written(&layers, [0, 1].map(|k: usize| (was[k] / is[k].max(1e-30)).sqrt()), true);
+            let text = format!("{}{}{}", &old[..from], engines.join(","), &old[to..]);
+            std::fs::write(&args[7], &text)?;
+            eprintln!("{} written, {:.1} MB", args[7], text.len() as f64 / 1e6);
         }
         Some("wind") => {
             // wind <wind.txt> <target.csv> <all else.wav> <out.wav> [gain dB=0]: the wind along a lap (see wind.rs),
@@ -3026,6 +3074,21 @@ fn main() -> std::io::Result<()> {
                 }
                 eprintln!("{line}");
             }
+        }
+        Some("reference") => {
+            // reference <bank.txt> <channel> <out.csv>: the recordings' gatherings of cycles (model::templates) as a
+            // table, for the simulated engine to be set against: a row for each gathering (its recording, throttle
+            // class, rpm, cycles, pedal, whether its level counts), then the power of its harmonics 1 to K, then how
+            // much of each moves.
+            let (sources, rate) = sources(&args[2])?;
+            let templates = model::templates(&sources, rate, args[3].parse().ok());
+            let mut out = format!("recording,class,rpm,n,load,level counts,{},{}\n", (1..=model::K).map(|k| format!("p{k}")).collect::<Vec<_>>().join(","), (1..=model::K).map(|k| format!("m{k}")).collect::<Vec<_>>().join(","));
+            for t in &templates {
+                let row = |v: &[f64]| v.iter().map(|x| format!("{x:.4e}")).collect::<Vec<_>>().join(",");
+                out += &format!("{},{},{:.1},{},{:.3},{},{},{}\n", t.recording, t.class, t.rpm, t.n, t.load, !t.pressed as u8, row(&t.power), row(&t.moves));
+            }
+            std::fs::write(&args[4], out)?;
+            eprintln!("{} gatherings", templates.len());
         }
         Some("spectrum") => {
             // spectrum <recording.wav> <from s> <to s> [rpm]: the mean spectrum's peaks.
