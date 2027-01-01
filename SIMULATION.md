@@ -36,8 +36,9 @@ From the command line:
 
 The 4 is the steps the gas is computed in for a sample of sound. Behind the exhaust and at the airbox, pedal down and
 up, the 2026 V6 in 4 steps is within 1.2 dB of itself in 8 in every octave to 11 kHz, and live, in one step, within 2.5
-dB but for the one at 1 kHz at the airbox (4 dB). Engines without a turbine come less close live: off the pedal the 2005
-V10 lacks 10 to 17 dB at 1 and 2 kHz there. In 4 steps it is within 2.5 dB.
+dB but for the one at 1 kHz at the airbox (4 dB). Engines without a turbine come less close live: the 2005 V10 has 9 dB
+too much at 2 kHz at full throttle, and off the pedal lacks up to 17 dB at 1 kHz and 10 at 2. In 4 steps it is within
+2.5 dB.
 
 The new bank has the simulated engine and exhaust, each as loud at full throttle as the one it replaces; the plank,
 transmission, kerbs and wind stay. `engine-sim places <engine>` lists the microphones outside the car: ahead of the air
@@ -119,13 +120,17 @@ with 1 the edge of it, the mean distance is:
 
 | | full | lift | off the pedal | downshift | upshift | all |
 |---|---|---|---|---|---|---|
-| real recordings among themselves | | | | | | 0.4 to 0.8 |
+| a real recording on board, against the others | 0.51 | 0.67 | 0.57 | 0.54 | 0.51 | 0.54 |
+| a real recording at the exhaust, against the other | | 1.31 | 0.80 | 0.71 | 0.66 | 0.83 |
 | on board, left | 0.64 | 1.20 | 0.78 | 1.76 | 0.78 | 1.02 |
 | on board, right | 0.71 | 1.15 | 0.79 | 1.82 | 0.98 | 1.08 |
 | exhaust on board | 0.77 | | 0.75 | 1.19 | 0.91 | 0.90 |
 | its bank, engine | 0.64 | 1.38 | 1.44 | 1.52 | 0.66 | 1.06 |
 | its bank, exhaust | 0.70 | 1.61 | 1.34 | 1.66 | 0.84 | 1.14 |
 | behind the exhaust | 2.27 | | 2.00 | 2.23 | 1.98 | 2.12 |
+
+The real ones on board are the middle of twelve recordings, each left out of the spread in its turn; the worst is at
+0.84. At the exhaust there are two, and only one of them has full throttle, so that spread is poorly known.
 
 On a downshift it is mostly the bangs, sharper than in the recordings; at the lift, the loudness the broadcast evens out.
 Behind the exhaust, where nothing was fitted, the engine is further off than through a recording's channel: sharper, with
@@ -144,7 +149,7 @@ less rumble under 250 Hz. Some of that is the microphone's own, wind and the bro
 - A metre from the tailpipe the V6 makes some 127 dB at full throttle; what was found in the literature is 128 to 134.
   The banks are not touched by this, for they are made as loud as the ones they replace.
 - The pipes are one-dimensional: no cross modes in the plenum or the tailpipe, which begin near 3 kHz.
-- Live, a V10 or V8 without a turbine is duller off the pedal than in a run (see above).
+- Live, a V10 or V8 without a turbine is brighter at full throttle and duller off it than in a run (see above).
 - No knock, no valve bounce, no gear whine; the last is the gearbox layer's.
 - The player gives each harmonic a wander of its own. So noise that swells with each pulse is steady in a bank, and single
   bangs are lost: a lap rendered straight from the engine (*Make a run*) is rougher than the same lap from its bank.
