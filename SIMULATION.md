@@ -97,8 +97,18 @@ steepens, the notes of a pipe open at one end, second order accuracy. The open e
 Schwinger's, the pattern of what it throws the exact theory's.
 
 **The engine.** A second model of the same V6, written apart from this one for the purpose, came within 2 % on power
-(353 against 357 kW at 11 500 rpm), exhaust temperature, pressure before the turbine and turbocharger speed. The 2006
+(353 against 357 kW at 11 500 rpm), exhaust temperature, pressure before the turbine and turbocharger speed. That was
+with the numbers the V6 had until January 2027, 1.55 bar of boost among them; the second model has not been run with
+those it has now. The 2006
 V8 makes 564 kW at 17 500 rpm, where the real ones made 540 to 560.
+
+**The boost.** The real engines are said to run 3.5 to 4 bar at some 120 000 rpm. The rules of 2026 allow 4.8 bar in all
+(3.8 over the air's), 150 000 rpm and a compressor of 100 to 110 mm. At 10 500 rpm and full throttle the V6 has 3.6 bar
+over the air's, 120 000 rpm and 394 kW; the car model has 414 there. With the fuel the rules let in, a cylinder filled at that
+boost would hold twice the air it can use, so the inlet valves must shut early: 47 degrees before the piston is down.
+That is worked out, not published. What still differs from the car model: about a tenth less torque along lap 8 at full
+demand; 9 % more air at 10 500 rpm and up to 40 % more at 7000; at 6500 rpm and under, settled, hardly any boost and 60 % of the torque; and
+after a slow corner 2 to 4 s until the boost is back, which the car model does not have at all.
 
 **The recordings on board say nothing of whether the engine is right.** With each channel's response fitted, the
 simulated V6 is 2.5 dB (left) and 2.6 dB (right) from the harmonics at speeds held out of the fit. But so is one equal
@@ -172,13 +182,17 @@ less rumble under 250 Hz. Some of that is the microphone's own, wind and the bro
 - The film of the Alpine being started (`alpine_start_hp.wav`) has, at part throttle from 3900 to 5400 rpm, multiples of
   two and four of the cycle in front. This V6 firing evenly cannot make those: the revs inferred for that film are wrong,
   or cylinders were cut. It was left out of the fit.
-- The turbocharger's tones are as loud as an estimate has them, for seven full blades, a number not known either. At full
-  throttle they are as loud ahead of the car as the exhaust is there (104 dB each): turn them with `[whine]` in the
+- The turbocharger's tones are as loud as an estimate has them, for seven full blades, a number not known either. At
+  120 000 rpm their lowest is at 14 kHz. At full throttle they are 6 dB quieter ahead of the car than the exhaust is there (96
+  against 102 dB): turn them with `[whine]` in the
   engine's file or with the source's gain in the window.
-- A metre from the tailpipe the V6 makes some 127 dB at full throttle; what was found in the literature is 128 to 134.
+- A metre from the tailpipe the V6 makes some 123 dB at full throttle (4 dB less than with 1.55 bar: the turbine takes more out of the gas); what was found in the literature is 128 to 134.
   The banks are not touched by this, for they are made as loud as the ones they replace.
 - The pipes are one-dimensional: no cross modes in the plenum or the tailpipe, which begin near 3 kHz.
 - Live, a V10 or V8 without a turbine is brighter at full throttle and duller off it than in a run (see above).
+- The levels, likenesses and differences from the recordings given above for banks and runs of the V6 are from before its boost was
+  put right. Since then only these were checked again: the fit to the recordings (2.5 dB on board left, 5.2 at the exhaust, both as
+  before), and lap 8, on board within 1 dB of what it was at each load, at the exhaust up to 2.3 dB quieter at part load.
 - No knock, no valve bounce, no gear whine; the last is the gearbox layer's.
 - A bank holds the engine as it is at steady speeds and loads, and besides that (simulated engines only; optional parts
   of the file) how the noise swells with each pulse, single bangs in three cases (hardly any load, a downshift, an

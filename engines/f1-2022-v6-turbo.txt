@@ -16,14 +16,16 @@ bore = 80
 stroke = 53.05
 rod = 120
 compression = 18
-heat = 0.55
+heat = 0.45
+friction = 0.8
 
+# Shut before the piston is down, as in the engine of 2026 (see there), but later: there is more fuel to burn.
 [intake]
 diameter = 34
-lift = 11
-opens = 5
-closes = 35
-length = 200
+lift = 9
+opens = 15
+closes = -25
+length = 220
 pipe = 44
 mouth = 51
 
@@ -42,13 +44,16 @@ length = 1100
 bore = 115
 mouth = 115
 
+# Over the air's pressure, which no rule limited; the shaft turns at about 118 000 rpm then.
 [turbo]
-boost = 2.6
-below = 7500
-nozzle = 9.5
+boost = 3.9
+below = 10000
+nozzle = 8
 turbine = 100
 compressor = 115
-inertia = 8e-4
+inertia = 5.5e-4
+head = 0.34
+efficiency = 0.78
 
 [plenum]
 volume = 11

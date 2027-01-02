@@ -153,6 +153,8 @@ struct Turbo {
     /// (kg/s).
     charge: f64,
     round: f64,
+    /// What the engine takes, over some strokes (kg/s).
+    taken: f64,
     gate: f64,
     spill: f64,
     /// The compressor's flow and head at its best, by which its curve is drawn.
@@ -409,6 +411,9 @@ impl<T: Real> Engine<T> {
         // nine tenths of the limit.
         let litres = n as f64 * spec.swept();
         let best = litres * 0.9 * spec.running.limit / 120.0 * (AIR.p + 1e5 * spec.turbo.boost) / (R * spec.turbo.cooled) * 0.95;
+        // (And no larger than for the air that the fuel the rules let in can burn with: valves that shut early take far
+        // less than the pressure would give.)
+        let best = if spec.fuel.flow > 0.0 { best.min(1.05 * spec.fuel.flow / 3600.0 * spec.fuel.lambda * spec.fuel.needs) } else { best };
         let seeds = |k: u64| seed.wrapping_mul(1000).wrapping_add(k);
         let turbo = turbo.then(|| Turbo {
             speed: 0.55 * full_speed(spec),
@@ -417,6 +422,7 @@ impl<T: Real> Engine<T> {
             room: Room::new(1e-3 * spec.turbo.stator.max(0.15 / every.max(1) as f64), burnt),
             charge: 0.3 * best,
             round: 0.0,
+            taken: 0.0,
             gate: 0.0,
             spill: 0.0,
             best,
@@ -595,7 +601,7 @@ impl<T: Real> Engine<T> {
             a.1.follow(&b.1);
         }
         if let (Some(a), Some(b)) = (&mut self.turbo, &other.turbo) {
-            (a.speed, a.charge, a.round, a.gate, a.spill) = (b.speed, b.charge, b.round, b.gate, b.spill);
+            (a.speed, a.charge, a.round, a.taken, a.gate, a.spill) = (b.speed, b.charge, b.round, b.taken, b.gate, b.spill);
             a.room.follow(&b.room);
         }
         self.plenum.follow(&other.plenum);
@@ -902,7 +908,7 @@ impl<T: Real> Engine<T> {
             let (rho, _, p1, t1, _) = self.duct.cell(self.duct.n - 1);
             let x = t.charge / (t.best * t.speed / full * rho / 1.18).max(1e-6);
             let head = if x >= 0.7 { 1.08 * (1.0 - ((x - 0.7) / 1.25).powi(2)) } else if x >= 0.0 { 0.65 + 0.43 * (x / 0.7).powi(2) * (3.0 - 2.0 * x / 0.7) } else { 0.65 + x * x };
-            let lift = 0.56 * head.max(-0.3) * tip * tip;
+            let lift = spec.turbo.head * head.max(-0.3) * tip * tip;
             let cp = Gas::<f64>::mix(0.0).cp(t1);
             let ratio = power((1.0 + lift / (cp * t1)).max(0.3), 3.5);
             // (The cooler's core is fine enough to hold the air back by friction alone, some 5 kPa of it at full load:
@@ -913,7 +919,9 @@ impl<T: Real> Engine<T> {
             // The pop-off valve lets so much back round to the compressor's inlet that it never surges: what the engine
             // takes too little. (It goes by that, and not by the compressor's own flow, which swings when the valve
             // moves: the two would keep each other at it.)
-            let takes_in = -gained[0];
+            // (Over some strokes: each by itself draws in gulps, and between two the valve would think it took nothing.)
+            t.taken += (-gained[0] - t.taken) * dt / 0.02;
+            let takes_in = t.taken;
             let needs = if spec.turbo.popoff > 0.5 { (0.95 * t.best * t.speed / full * rho / 1.18 - takes_in).max(0.0) } else { 0.0 };
             t.round += (needs - t.round) * dt / if needs > t.round { 0.01 } else { 0.05 };
             drawn_in = drawn(self.duct.face(Side::Finish), self.duct.bore(Side::Finish), t.charge - t.round);
@@ -1004,7 +1012,7 @@ fn straight_on<T: Real>(a: &Pipe<T>, b: &Pipe<T>) -> Flux {
 pub fn full_speed(spec: &Spec) -> f64 {
     let ratio = 1.0 + spec.turbo.boost * 1e5 / AIR.p;
     let head = 1010.0 * AIR.t * (ratio.powf(0.2857) - 1.0);
-    (head / 0.56).sqrt().max(50.0) / (0.5e-3 * spec.turbo.compressor)
+    (head / spec.turbo.head).sqrt().max(50.0) / (0.5e-3 * spec.turbo.compressor)
 }
 
 #[cfg(test)]
@@ -1108,6 +1116,17 @@ mod tests {
                 assert!(peak(&x[..240]) < 1.4 * peak(&x[960..]), "{every}: {} and {}", peak(&x[..240]), peak(&x[960..]));
             }
         }
+    }
+
+    #[test]
+    fn a_turbocharger_reaches_its_boost() {
+        // What the real ones of 2026 are known for: 3.5 bar or more over the air's, some 120 000 rpm, and the rules'
+        // 4.8 bar in all not passed.
+        let spec = Spec::read(include_str!("../../../engines/f1-2026-v6-turbo.txt")).expect("an engine");
+        let g = crate::measure::settled(&spec, Want { rpm: 10500.0, pedal: 1.0, fuel: 1.0 }, 1.0, 1).gauges;
+        assert!(g.boost > 3.4 && g.boost < 3.8, "{} bar", g.boost);
+        assert!(g.shaft > 112.0 && g.shaft < 128.0, "{} 000 rpm", g.shaft);
+        assert!(g.power > 370.0 && g.power < 430.0, "{} kW", g.power);
     }
 
     #[test]

@@ -86,7 +86,7 @@ spec! {
         diameter = 34.0, "mm", 18.0 to 60.0, "valve head diameter";
         lift = 11.0, "mm", 5.0 to 20.0, "greatest lift";
         opens = 5.0, "deg", -40.0 to 80.0, "a millimetre open this long before the top dead centre between the strokes";
-        closes = 35.0, "deg", -20.0 to 110.0, "down to a millimetre this long after bottom dead centre";
+        closes = 35.0, "deg", -110.0 to 110.0, "down to a millimetre this long after bottom dead centre (under nought: before it, for more boost and less compression)";
         fullness = 1.0, "", 0.5 to 2.0, "how full the lift curve is (1: a racing cam's)";
         flow = 0.62, "", 0.3 to 0.8, "most effective area against the valves' heads: how well the port flows";
         length = 270.0, "mm", 60.0 to 600.0, "valve to the trumpet's mouth, port and all";
@@ -123,6 +123,7 @@ spec! {
         entries = 2.0, "", 1.0 to 2.0, "1: the banks meet before the turbine; 2: each has its own entry";
         turbine = 95.0, "mm", 30.0 to 160.0, "turbine wheel's diameter";
         compressor = 105.0, "mm", 30.0 to 160.0, "compressor wheel's diameter";
+        head = 0.56, "", 0.3 to 0.7, "what the compressor makes of its rim's speed: the lower, the faster it turns for a boost";
         blades = 7.0, "", 4.0 to 14.0, "compressor's full blades";
         vanes = 11.0, "", 7.0 to 16.0, "turbine's blades";
         efficiency = 0.74, "", 0.4 to 0.85, "of turbine and of compressor at their best";

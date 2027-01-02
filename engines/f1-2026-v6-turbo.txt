@@ -13,14 +13,18 @@ bore = 80
 stroke = 53.05
 rod = 120
 compression = 16
-heat = 0.55
+heat = 0.45
+friction = 0.8
 
+# The valves shut well before the piston is down (Miller's cycle). The rules let in so little fuel that at this boost a
+# full cylinder would hold twice the air it can use: shut early, it takes what it needs, cooler and less compressed.
+# (When they shut is not published: it is worked out from the boost and the air the engine must take.)
 [intake]
 diameter = 34
-lift = 11
-opens = 5
-closes = 35
-length = 270
+lift = 9
+opens = 15
+closes = -47
+length = 220
 pipe = 44
 mouth = 51
 
@@ -39,13 +43,17 @@ length = 900
 bore = 110
 mouth = 110
 
+# Over the air's pressure: 3.6 bar is 4.6 in all, and the rules of 2026 stop at 4.8. The shaft turns at about
+# 120 000 rpm then, and `head` is set for that with a wheel of the size the rules allow (100 to 110 mm).
 [turbo]
-boost = 1.55
-below = 7500
-nozzle = 11.5
+boost = 3.6
+below = 10000
+nozzle = 6.5
 turbine = 95
 compressor = 105
-inertia = 7e-4
+inertia = 4.5e-4
+head = 0.385
+efficiency = 0.78
 
 [plenum]
 volume = 11
@@ -56,7 +64,7 @@ airbox = 8
 idle = 10
 
 [fuel]
-lambda = 1.4
+lambda = 1.35
 needs = 14
 heat = 41
 burnt = 0.98
