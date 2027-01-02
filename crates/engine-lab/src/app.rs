@@ -2,6 +2,7 @@
 
 use crate::jobs::{load, Bank, Clip, Done, Job, Running};
 use crate::live::{Controls, Drive, Live};
+use crate::mics::{held, Desk, Held};
 use crate::sound::{open, silent, soft, Card, Queue};
 use crate::view::{harmonics, orders, picture, spectrogram, Reference, OURS, THEIRS};
 use eframe::egui::{self, vec2, Color32, RichText, Ui};
@@ -55,6 +56,11 @@ pub struct App {
     sized: (String, String, String, f64, f64, f64),
 
     mics: Vec<Arc<Mic>>,
+    /// Each one's file, and how it is there.
+    held: Vec<Held>,
+    desk: Desk,
+    /// Since when the live engine has the microphones it has.
+    handed: Instant,
     ears: [usize; 2],
     volume: f64,
     gains: [f64; SOURCES.len()],
@@ -111,21 +117,6 @@ fn read(path: &str) -> Result<Spec, String> {
     Spec::read(&std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?).map_err(|e| format!("{path}: {e}"))
 }
 
-/// The places about an engine, and the recordings' channels there are for
-/// it (data/microphones).
-fn mics(spec: &Spec) -> Vec<Arc<Mic>> {
-    let mut out: Vec<Arc<Mic>> = Mic::places(spec).into_iter().map(Arc::new).collect();
-    let mut files: Vec<_> = std::fs::read_dir("data/microphones").into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "txt")).collect();
-    files.sort();
-    for f in files {
-        match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| Mic::read(&t)) {
-            Ok(m) => out.push(Arc::new(m)),
-            Err(e) => eprintln!("{}: {e}", f.display()),
-        }
-    }
-    out
-}
-
 /// An engine's file's own remarks, kept when it is saved again.
 fn remarks(text: &str) -> String {
     let head: Vec<&str> = text.lines().take_while(|l| !l.trim_start().starts_with('[')).filter(|l| l.trim_start().starts_with('#')).collect();
@@ -145,7 +136,8 @@ impl App {
             Ok(s) => (s, String::new()),
             Err(e) => (Spec::sized("New engine", vec![0.0, 180.0, 360.0, 540.0], vec![1; 4], 86.0, 86.0, 7000.0), format!("{e}. Start this program in the folder that holds the engines folder.")),
         };
-        let mics = mics(&spec);
+        let held = held(&spec);
+        let mics: Vec<Arc<Mic>> = held.iter().map(|h| h.saved.clone()).collect();
         let queue = Arc::new(Queue::default());
         let controls = Controls {
             on: false,
@@ -183,6 +175,9 @@ impl App {
             settled: true,
             find: String::new(),
             mics,
+            held,
+            desk: Desk::default(),
+            handed: Instant::now(),
             ears: [2, 2],
             volume: 0.0,
             gains: [0.0; SOURCES.len()],
@@ -222,6 +217,7 @@ impl App {
         if let (Some(l), Some(r)) = (app.mic("On board left"), app.mic("On board right")) {
             app.layers = [l, r];
         }
+        app.desk.mic = app.ears[0];
         app.weigh();
         for what in picture.iter().flat_map(|p| &p.2) {
             match what.as_str() {
@@ -233,6 +229,7 @@ impl App {
                 "run" => app.make(&cc.egui_ctx),
                 "load" => app.bring(),
                 "bank" => app.record(&cc.egui_ctx),
+                "mics" => app.desk.open = true,
                 _ => {}
             }
             app.lay();
@@ -305,7 +302,11 @@ impl App {
             (Way::Sweep | Way::Gears | Way::Lap, Some(a)) => Drive::Along(a.clone()),
             _ => Drive::Held,
         };
-        c.mics = self.ears.map(|k| self.mics[k.min(self.mics.len() - 1)].clone());
+        // (While a curve is drawn, ten microphones a second are enough too.)
+        if self.handed.elapsed().as_millis() > 100 {
+            self.handed = Instant::now();
+            c.mics = self.ears.map(|k| self.mics[k.min(self.mics.len() - 1)].clone());
+        }
         // (While a slider moves, ten engines a second are enough.)
         if !self.settled && self.changed.elapsed().as_millis() > 100 {
             self.settled = true;
@@ -338,8 +339,12 @@ impl App {
     /// The microphones stand where the engine's numbers put them.
     fn places(&mut self) {
         for (k, m) in Mic::places(&self.spec).into_iter().enumerate() {
-            if self.mics[k].at != m.at {
-                self.mics[k] = Arc::new(m);
+            if self.held[k].saved.at != m.at {
+                // (One that was moved by hand stays as far from there.)
+                let mut moved = (*self.mics[k]).clone();
+                (0..3).for_each(|i| moved.at[i] += m.at[i] - self.held[k].saved.at[i]);
+                self.mics[k] = Arc::new(moved);
+                self.held[k].saved = Arc::new(m);
             }
         }
     }
@@ -386,14 +391,50 @@ impl App {
         WAYS.iter().find(|w| w.0 == self.way).map_or("", |w| w.1).to_lowercase()
     }
 
+    /// A microphone with the sources as loud as they are set.
+    fn levelled(&self, k: usize) -> Arc<Mic> {
+        let mut m = (*self.mics[k]).clone();
+        m.gains.iter_mut().zip(self.gains).for_each(|(a, b)| *a += b);
+        Arc::new(m)
+    }
+
+    /// The sources' names, as the microphones have them.
+    fn names(&self) -> [&'static str; SOURCES.len()] {
+        let fitted = self.ears.map(|k| self.mics[k].fitted.is_some());
+        let noise = match fitted {
+            [true, true] => "Burning's noise",
+            [false, false] => "Jet and swirls",
+            _ => "Burning's noise, jet",
+        };
+        ["Exhaust", noise, "Air inlet", "Turbocharger", "Structure"]
+    }
+
+    /// What a run is called: what it does, where it is heard and what is
+    /// louder or quieter than it is.
+    fn called(&self, what: &str) -> String {
+        let [l, r] = self.ears.map(|k| format!("{}{}", self.mics[k].name, if *self.mics[k] == *self.held[k].saved { "" } else { " (changed)" }));
+        let mut out = format!("{what}; {}", if l == r { l } else { format!("{l}, {r}") });
+        for (name, g) in self.names().iter().zip(self.gains).filter(|g| g.1 != 0.0) {
+            out += &if g < -79.0 { format!("; no {}", name.to_lowercase()) } else { format!("; {} {g:+.1} dB", name.to_lowercase()) };
+        }
+        out
+    }
+
+    /// Hear a run again as the microphones and levels are now.
+    fn again(&mut self, k: usize, ctx: &egui::Context) {
+        let Some(made) = self.clips.get(k).and_then(|c| c.made.clone()) else { return };
+        let job = Job::Again { name: self.called(&made.what), made, mics: self.ears.map(|k| self.levelled(k)) };
+        self.start(job, ctx);
+    }
+
     /// Make a run in fine steps of it.
     fn make(&mut self, ctx: &egui::Context) {
         let what = self.what();
         match self.course() {
             Ok(c) => {
                 let at = if self.way == Way::Held { format!(" {:.0} rpm, {:.0} %", self.rpm, 100.0 * self.pedal) } else { String::new() };
-                let name = format!("{}, {what}{at}", self.spec.name);
-                let job = Job::Run { name, spec: Arc::new(self.spec.clone()), course: Arc::new(c), mics: self.ears.map(|k| self.mics[k].clone()), every: self.every };
+                let what = format!("{}, {what}{at}", self.spec.name);
+                let job = Job::Run { name: self.called(&what), what, spec: Arc::new(self.spec.clone()), course: Arc::new(c), mics: self.ears.map(|k| self.levelled(k)), every: self.every };
                 self.start(job, ctx);
             }
             Err(e) => self.said = e,
@@ -419,8 +460,8 @@ impl App {
         } else {
             let job = Job::Record {
                 spec: Arc::new(self.spec.clone()),
-                engine: self.layers.map(|k| self.mics[k].clone()),
-                exhaust: self.mics[self.exhaust].clone(),
+                engine: self.layers.map(|k| self.levelled(k)),
+                exhaust: self.levelled(self.exhaust),
                 every: self.every,
                 folder: self.folder.trim().to_string(),
                 bank: self.make_bank.then(|| self.bank.clone()),
@@ -728,11 +769,9 @@ impl App {
 
     fn sources(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Sources");
+            ui.label("Sources").on_hover_text("How loud each is, live, in runs made from now on and in banks. A run already made: Hear again, beside it");
             ui.spacing_mut().slider_width = 70.0;
-            let noise = if self.ears.iter().all(|k| self.mics[*k].fitted.is_some()) { "Burning's noise" } else { "Jet and swirls" };
-            let names = ["Exhaust", noise, "Air inlet", "Turbocharger", "Structure"];
-            for (k, name) in names.into_iter().enumerate() {
+            for (k, name) in self.names().into_iter().enumerate() {
                 let mut on = self.gains[k] > -79.0;
                 if ui.checkbox(&mut on, name).changed() {
                     self.gains[k] = if on { 0.0 } else { -80.0 };
@@ -742,6 +781,20 @@ impl App {
                 }
             }
         });
+    }
+
+    fn microphones(&mut self, ui: &mut Ui) {
+        let Some(saved) = self.desk.show(ui, &mut self.mics, &mut self.held) else { return };
+        match saved {
+            Ok((was, now)) => {
+                // (A copy takes the place of the one it was made from, wherever that one was listened with.)
+                for k in self.ears.iter_mut().chain(&mut self.layers).chain([&mut self.exhaust]).filter(|k| **k == was) {
+                    *k = now;
+                }
+                self.said = format!("Saved: {}.", self.held[now].file);
+            }
+            Err(e) => self.said = e,
+        }
     }
 
     fn compare(&mut self, ui: &mut Ui) {
@@ -806,7 +859,7 @@ impl App {
                 self.playing = None;
             }
         }
-        let mut gone = None;
+        let (mut gone, mut again) = (None, None);
         for k in 0..self.clips.len() {
             ui.horizontal(|ui| {
                 let plays = self.playing.is_some_and(|p| p.0 == k);
@@ -832,10 +885,16 @@ impl App {
                         Err(e) => format!("{path}: {e}"),
                     };
                 }
+                if self.clips[k].made.is_some() && ui.add_enabled(!busy, egui::Button::new("Hear again").small()).on_hover_text("The same run as the microphones and the sources' levels are now, as a new one beside it: some seconds. The engine's numbers stay those it was made with").clicked() {
+                    again = Some(k);
+                }
                 if ui.small_button("Remove").clicked() {
                     gone = Some(k);
                 }
             });
+        }
+        if let Some(k) = again {
+            self.again(k, &ctx);
         }
         if let Some(k) = gone {
             self.stop_clip();
@@ -888,6 +947,9 @@ impl App {
                     }
                 }
             });
+            if self.gains.iter().any(|g| *g != 0.0) {
+                ui.colored_label(THEIRS, "The sources' levels set above go into the bank too.");
+            }
             if ui.add_enabled(self.job.is_none(), egui::Button::new("Record")).on_hover_text("In the quality chosen above; Full takes some minutes").clicked() {
                 self.record(&ctx);
             }
@@ -943,7 +1005,7 @@ impl eframe::App for App {
         }
         self.pass();
         self.pedal = held;
-        if !self.settled {
+        if !self.settled || self.desk.moving {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         egui::Panel::top("top").show(ui, |ui| {
@@ -964,6 +1026,7 @@ impl eframe::App for App {
                 self.gauges(ui);
                 ui.separator();
                 self.sources(ui);
+                self.microphones(ui);
                 ui.add_space(4.0);
                 self.compare(ui);
                 ui.separator();

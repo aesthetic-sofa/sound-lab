@@ -59,7 +59,7 @@ pub const SOURCES: [&str; 5] = ["exhaust", "jet", "inlet", "turbo", "structure"]
 /// A microphone: where it is from the rear axle's middle on the ground (m:
 /// forwards, left, up), how much of the sound the ground sends back, and
 /// how loud each source is taken (dB; nought as it is).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mic {
     pub name: String,
     pub at: [f64; 3],
@@ -84,16 +84,19 @@ pub struct Mic {
 /// A response says how loud, not when. In the recordings the harmonics'
 /// phases are as if thrown by dice: the sound reaches such a microphone by
 /// many ways round the car. So each source's is spread over `spread` (ms).
-#[derive(Clone, Debug)]
+/// Which ways those are goes by the microphone's name, or by another's whose
+/// ways it has (`ways`): a changed copy then differs in nothing else.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Fitted {
     pub responses: [Vec<(f64, f64)>; SOURCES.len()],
     pub nearer: Vec<f64>,
     pub spread: f64,
+    pub ways: String,
 }
 
 impl Default for Fitted {
     fn default() -> Self {
-        Self { responses: Default::default(), nearer: Vec::new(), spread: 7.0 }
+        Self { responses: Default::default(), nearer: Vec::new(), spread: 7.0, ways: String::new() }
     }
 }
 
@@ -117,9 +120,12 @@ impl Mic {
     /// Read a recording's channel from its file's text: `name = ...`, then
     /// for each source `exhaust = 100:-3 200:-1.5 ...` (Hz:dB; a source
     /// left out is not heard), and `nearer = 1 0.8 ...`, one a cylinder.
+    /// A file with `at = forwards left up` (m) is a place instead, with
+    /// `ground` and one `response` to all it hears.
     pub fn read(text: &str) -> Result<Mic, String> {
         let mut mic = Mic::new("", [0.0; 3], 0.0);
         let mut fitted = Fitted::default();
+        let mut place = false;
         for (k, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
@@ -132,9 +138,17 @@ impl Mic {
                 mic.name = value.to_string();
             } else if key == "spread" {
                 fitted.spread = number(value)?.clamp(0.0, 20.0);
+            } else if key == "ways" {
+                fitted.ways = value.to_string();
+            } else if key == "at" {
+                let at = value.split_whitespace().map(number).collect::<Result<Vec<f64>, _>>()?;
+                mic.at = at.try_into().map_err(|_| format!("line {}: a place needs three numbers", k + 1))?;
+                place = true;
+            } else if key == "ground" {
+                mic.ground = number(value)?.clamp(0.0, 1.0);
             } else if key == "nearer" {
                 fitted.nearer = value.split_whitespace().map(number).collect::<Result<_, _>>()?;
-            } else if let Some(source) = SOURCES.iter().position(|s| *s == if key == "noise" { "jet" } else { key }) {
+            } else if let Some(source) = SOURCES.iter().position(|s| *s == if key == "noise" { "jet" } else { key }).or((key == "response").then_some(SOURCES.len())) {
                 let points = value.split_whitespace().map(|p| {
                     let (f, db) = p.split_once(':').ok_or(format!("line {}: not Hz:dB: {p}", k + 1))?;
                     Ok((number(f)?, number(db)?))
@@ -143,13 +157,37 @@ impl Mic {
                 if points.iter().any(|p| p.0 <= 0.0) || points.windows(2).any(|w| w[0].0 >= w[1].0) {
                     return Err(format!("line {}: the frequencies must rise from over 0", k + 1));
                 }
-                fitted.responses[source] = points;
+                *fitted.responses.get_mut(source).unwrap_or(&mut mic.response) = points;
             } else {
                 return Err(format!("line {}: no such source: {key}", k + 1));
             }
         }
-        mic.fitted = Some(fitted);
+        mic.fitted = (!place).then_some(fitted);
         Ok(mic)
+    }
+
+    /// Its file's text, as `read` takes it.
+    pub fn write(&self) -> String {
+        let points = |p: &[(f64, f64)]| p.iter().map(|(f, db)| format!("{}:{}", (f * 10.0).round() / 10.0, (db * 100.0).round() / 100.0)).collect::<Vec<_>>().join(" ");
+        let mut out = format!("name = {}\n", self.name);
+        let Some(f) = &self.fitted else {
+            out += &format!("at = {} {} {}\nground = {}\n", self.at[0], self.at[1], self.at[2], self.ground);
+            if !self.response.is_empty() {
+                out += &format!("response = {}\n", points(&self.response));
+            }
+            return out;
+        };
+        for (source, response) in SOURCES.iter().zip(&f.responses).filter(|r| !r.1.is_empty()) {
+            out += &format!("{} = {}\n", if *source == "jet" { "noise" } else { source }, points(response));
+        }
+        if !f.nearer.is_empty() {
+            out += &format!("nearer = {}\n", f.nearer.iter().map(f64::to_string).collect::<Vec<_>>().join(" "));
+        }
+        out += &format!("spread = {}\n", f.spread);
+        if !f.ways.is_empty() {
+            out += &format!("ways = {}\n", f.ways);
+        }
+        out
     }
 }
 
@@ -656,7 +694,8 @@ impl Listener {
         let first = all.iter().map(|s| apart(s.at, mic.at) / C * RATE).fold(f64::MAX, f64::min);
         let fitted = mic.fitted.as_ref();
         // (Each source of each channel comes by ways of its own; the same ones every time.)
-        let ways = mic.name.bytes().fold(7u64, |h, b| h.wrapping_mul(131).wrapping_add(b as u64));
+        let named = fitted.map(|f| &f.ways).filter(|w| !w.is_empty()).unwrap_or(&mic.name);
+        let ways = named.bytes().fold(7u64, |h, b| h.wrapping_mul(131).wrapping_add(b as u64));
         let ways = fitted.map_or(Vec::new(), |f| scatter(f.spread, &(0..SOURCES.len() as u64).map(|k| ways.wrapping_add(k)).collect::<Vec<u64>>()));
         let heard = |f: &Fitted, source: usize, scale: f64, more: &[(f64, f64)]| -> Vec<f32> {
             let points = &f.responses[source];
@@ -918,6 +957,15 @@ impl Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_microphone_comes_back_from_its_file() {
+        let fitted = Mic::read("name = b\nexhaust = 100:-20.5 10000:-20\nnoise = 200:3\nnearer = 1 0.5\nspread = 12\nways = a").expect("a microphone");
+        assert_eq!(Mic::read(&fitted.write()), Ok(fitted));
+        let place = Mic::read("name = c\nat = 1 -0.5 2\nground = 0.6\nresponse = 100:0 1000:-6").expect("a place");
+        assert!(place.fitted.is_none() && place.at == [1.0, -0.5, 2.0]);
+        assert_eq!(Mic::read(&place.write()), Ok(place));
+    }
 
     #[test]
     fn a_recordings_channel_hears_by_its_responses() {

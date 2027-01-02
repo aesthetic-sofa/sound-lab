@@ -1,7 +1,7 @@
 //! What takes longer than a moment: runs in fine steps, recordings for the
 //! sound pipeline, banks. One at a time, on a thread of its own.
 
-use engine_sim::engine::RATE;
+use engine_sim::engine::{Take, RATE};
 use engine_sim::listen::Mic;
 use engine_sim::record::{record, Plan, Progress};
 use engine_sim::render::{heard, run, Course};
@@ -16,6 +16,15 @@ pub struct Clip {
     pub name: String,
     /// Left and right, as loud as they were (Pa for a run).
     pub sound: [Arc<Vec<f32>>; 2],
+    /// A run's engine and what it gave out, to be heard again otherwise.
+    pub made: Option<Made>,
+}
+
+#[derive(Clone)]
+pub struct Made {
+    pub what: String,
+    pub spec: Arc<Spec>,
+    take: Arc<Take>,
 }
 
 impl Clip {
@@ -36,7 +45,9 @@ pub struct Bank {
 
 #[derive(Clone)]
 pub enum Job {
-    Run { name: String, spec: Arc<Spec>, course: Arc<Course>, mics: [Arc<Mic>; 2], every: usize },
+    /// (The microphones have the levels of the sources in them.)
+    Run { name: String, what: String, spec: Arc<Spec>, course: Arc<Course>, mics: [Arc<Mic>; 2], every: usize },
+    Again { name: String, made: Made, mics: [Arc<Mic>; 2] },
     Record { spec: Arc<Spec>, engine: [Arc<Mic>; 2], exhaust: Arc<Mic>, every: usize, folder: String, bank: Option<Bank> },
 }
 
@@ -57,7 +68,7 @@ impl Running {
         let progress = Arc::new(Progress::default());
         let end = Arc::new(Mutex::new(None));
         let what = match &job {
-            Job::Run { name, .. } => name.clone(),
+            Job::Run { name, .. } | Job::Again { name, .. } => name.clone(),
             Job::Record { folder, .. } => format!("Recording into {folder}"),
         };
         let (p, e) = (progress.clone(), end.clone());
@@ -79,19 +90,11 @@ impl Running {
 
 fn work(job: Job, progress: &Progress) -> Result<Done, String> {
     match job {
-        Job::Run { name, spec, course, mics, every } => {
-            let take = run(&spec, &course, every, progress).ok_or("Stopped.")?;
-            // (Both ears at one microphone: heard once.)
-            let same = Arc::ptr_eq(&mics[0], &mics[1]);
-            let both = heard(&spec, &mics.iter().take(if same { 1 } else { 2 }).map(|m| (**m).clone()).collect::<Vec<_>>(), &take);
-            if both.iter().flatten().any(|v| !v.is_finite()) {
-                return Err("The gas ran away with these numbers: nothing to hear.".to_string());
-            }
-            let mut both = both.into_iter().map(Arc::new);
-            let Some(l) = both.next() else { return Err("No sound.".to_string()) };
-            let r = both.next().unwrap_or_else(|| l.clone());
-            Ok(Done::Clip(Clip { name, sound: [l, r] }))
+        Job::Run { name, what, spec, course, mics, every } => {
+            let take = Arc::new(run(&spec, &course, every, progress).ok_or("Stopped.")?);
+            listen(name, Made { what, spec, take }, &mics)
         }
+        Job::Again { name, made, mics } => listen(name, made, &mics),
         Job::Record { spec, engine, exhaust, every, folder, bank } => {
             if folder.trim().is_empty() || folder.contains(char::is_whitespace) {
                 return Err("The folder's path must have no spaces: the lists part their words at them.".to_string());
@@ -130,6 +133,20 @@ fn work(job: Job, progress: &Progress) -> Result<Done, String> {
     }
 }
 
+/// What two microphones hear of a run.
+fn listen(name: String, made: Made, mics: &[Arc<Mic>; 2]) -> Result<Done, String> {
+    // (Both ears at one microphone: heard once.)
+    let same = mics[0] == mics[1];
+    let both = heard(&made.spec, &mics.iter().take(if same { 1 } else { 2 }).map(|m| (**m).clone()).collect::<Vec<_>>(), &made.take);
+    if both.iter().flatten().any(|v| !v.is_finite()) {
+        return Err("The gas ran away with these numbers: nothing to hear.".to_string());
+    }
+    let mut both = both.into_iter().map(Arc::new);
+    let Some(l) = both.next() else { return Err("No sound.".to_string()) };
+    let r = both.next().unwrap_or_else(|| l.clone());
+    Ok(Done::Clip(Clip { name, sound: [l, r], made: Some(made) }))
+}
+
 /// A part of a recording as a clip, at the run's rate.
 pub fn load(path: &str, from: f64, to: f64) -> Result<Clip, String> {
     let (channels, rate) = engine_sim::wav::read(path, from, to).map_err(|e| e.to_string())?;
@@ -149,5 +166,35 @@ pub fn load(path: &str, from: f64, to: f64) -> Result<Clip, String> {
             .collect()
     };
     let name = Path::new(path).file_stem().map_or(path.to_string(), |s| s.to_string_lossy().into_owned());
-    Ok(Clip { name: format!("{name}, {from:.0} to {:.0} s", from + first.len() as f64 / rate), sound: [Arc::new(bring(first)), Arc::new(bring(channels.get(1).unwrap_or(first)))] })
+    Ok(Clip { name: format!("{name}, {from:.0} to {:.0} s", from + first.len() as f64 / rate), sound: [Arc::new(bring(first)), Arc::new(bring(channels.get(1).unwrap_or(first)))], made: None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip(job: Job) -> Clip {
+        match work(job, &Progress::default()) {
+            Ok(Done::Clip(c)) => c,
+            Ok(Done::Said(s)) | Err(s) => panic!("{s}"),
+        }
+    }
+
+    #[test]
+    fn a_source_s_level_reaches_a_run_and_one_heard_again() {
+        let spec = Arc::new(Spec::read("name = a\n[layout]\nfires = 0 240 480\n[block]\nbore = 80\nstroke = 60\n[running]\nlimit = 9000").expect("an engine"));
+        let mic = Mic::read("name = a\nexhaust = 100:-20 10000:-20\nnoise = 100:40 10000:40").expect("a microphone");
+        let mut quiet = mic.clone();
+        quiet.gains[1] = -80.0;
+        let run = |m: &Mic| {
+            let m = Arc::new(m.clone());
+            clip(Job::Run { name: String::new(), what: String::new(), spec: spec.clone(), course: Arc::new(Course::steady(6000.0, 1.0, 0.25)), mics: [m.clone(), m], every: 2 })
+        };
+        let loud = |c: &Clip| c.sound[0].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
+        let (with, without) = (run(&mic), run(&quiet));
+        assert!(loud(&with) > 1.5 * loud(&without), "{} {}", loud(&with), loud(&without));
+        let quiet = Arc::new(quiet);
+        let again = clip(Job::Again { name: String::new(), made: with.made.expect("a run"), mics: [quiet.clone(), quiet] });
+        assert!(again.sound[0] == without.sound[0]);
+    }
 }

@@ -24,6 +24,15 @@ flow is turbulent at each instant and how quick its eddies are, and the listener
 lose is put back by a fixed curve (both from `examples/dull.rs`). What is to be judged closely is better made as a run
 in fine steps, further down. *Record the engine and make its bank* does all of what follows here.
 
+Under *Sources* each source's level is set: for the live sound, for runs made from then on, and for banks. *Hear again*
+beside a run listens to it once more with the levels and microphones as they are now, in some seconds, for the gas is
+computed already. The `[noise]` numbers are the engine's, and a run must be made anew for them.
+
+*Microphones* shows what each makes of the sound. A recording's channel has a curve for each source; a place has where it
+stands and one curve for all. Draw over a curve to change it; *Smoother* evens out a ringing. *Save as* writes it to
+`data/microphones`, under a new name as a microphone of its own. Much of the noise that stands still while the revs
+move has its colour from these curves: on board and at the exhaust they are fitted to recordings, ringing and all.
+
 A lap follows a table of time, rpm and throttle. If it also has the engine's own torque and the most it could give there
 (`torque` and `max_torque`, as the laps in `data` have), the engine follows those instead: with the driver's pedal up it
 may be working hard to charge the battery, or not at all.
