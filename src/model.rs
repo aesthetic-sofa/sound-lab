@@ -257,6 +257,83 @@ pub fn templates(sources: &[Source], rate: f64, channel: Option<usize>) -> Vec<T
     out
 }
 
+/// The noise's swelling and dying through the cycle: by bands that end at
+/// these frequencies (Hz; the last has the rest), as so many harmonics of
+/// the cycle.
+pub const PULSE_TO: [f64; 3] = [700.0, 2000.0, 4500.0];
+const PULSES: usize = 24;
+
+/// How what does not repeat swells and dies through the cycle, for each of
+/// an engine's tables from a recording with nothing but the engine in it:
+/// for each band what the noise's amplitude is to be multiplied by along
+/// the cycle, its mean square 1, as harmonics 0 to `PULSES` of it (the
+/// real parts and the imaginary in turn; those under 0 are their mirrors).
+/// Laid along the cycle as the table is.
+pub fn pulses(s: &Source, rate: f64, channel: usize, engine: &Engine) -> [Vec<Vec<Vec<f64>>>; 3] {
+    let x = &s.x[channel.min(s.x.len() - 1)];
+    let step = |rpm: f64| ((rpm / BASE).ln() / STEP).max(0.0) as usize;
+    let mut cells: std::collections::BTreeMap<(usize, usize), Vec<Vec<(f64, f64)>>> = std::collections::BTreeMap::new();
+    for i in (0..s.cycles.len()).filter(|i| s.usable[*i]) {
+        cells.entry((class(s.load[i]), step(s.cycles.rpm(i, rate)))).or_default().push(harmonics(x, s.cycles.marks[i], s.cycles.marks[i + 1]));
+    }
+    [0, 1, 2].map(|c| {
+        engine.tables[c].iter().zip(&engine.turns[c]).map(|(t, turned)| {
+            let of = cells.get(&(c, step(t.rpm))).map_or(&[][..], Vec::as_slice);
+            let count = of.len() as f64;
+            let mean: Vec<(f64, f64)> = (0..K).map(|k| of.iter().fold((0.0, 0.0), |m, h| (m.0 + h[k].0 / count, m.1 + h[k].1 / count))).collect();
+            let end = |f: f64| ((f * 120.0 / t.rpm) as usize).min(K);
+            let mut from = 0;
+            PULSE_TO.iter().copied().chain([11_500.0]).map(|f| {
+                let (a, b) = (from, end(f).max(from));
+                from = b;
+                let mut flat = vec![0.0; 2 * (PULSES + 1)];
+                flat[0] = 1.0;
+                // The power's harmonics through the cycle: each pair of the noise's, so far apart.
+                let mut power = vec![(0.0f64, 0.0f64); PULSES + 1];
+                for (m, p) in power.iter_mut().enumerate().filter(|(m, _)| a + m < b) {
+                    for h in of {
+                        for k in a + m..b {
+                            let (u, v) = ((h[k].0 - mean[k].0, h[k].1 - mean[k].1), (h[k - m].0 - mean[k - m].0, h[k - m].1 - mean[k - m].1));
+                            *p = (p.0 + u.0 * v.0 + u.1 * v.1, p.1 + u.1 * v.0 - u.0 * v.1);
+                        }
+                    }
+                    let pairs = count * (b - a - m) as f64;
+                    *p = (p.0 / pairs, p.1 / pairs);
+                }
+                let whole = power[0].0;
+                if count < 8.0 || whole <= 0.0 {
+                    return flat;
+                }
+                // (As much of each as is not the chance of so few cycles.)
+                for (m, p) in power.iter_mut().enumerate().skip(1).filter(|(m, _)| a + m < b) {
+                    let chance = 1.0 / (count * (b - a - m) as f64);
+                    let keeps = (1.0 - chance * whole * whole / (p.0 * p.0 + p.1 * p.1).max(1e-300)).max(0.0);
+                    *p = (p.0 * keeps, p.1 * keeps);
+                }
+                const AROUND: usize = 256;
+                let angle = |m: usize, n: usize| 2.0 * std::f64::consts::PI * (m * n % AROUND) as f64 / AROUND as f64;
+                let size: Vec<f64> = (0..AROUND)
+                    .map(|n| {
+                        let p = 1.0 + 2.0 * (1..=PULSES).map(|m| (power[m].0 * angle(m, n).cos() - power[m].1 * angle(m, n).sin()) / whole).sum::<f64>();
+                        p.max(0.01).sqrt()
+                    })
+                    .collect();
+                let mut g: Vec<(f64, f64)> = (0..=PULSES)
+                    .map(|m| {
+                        let sum = size.iter().enumerate().fold((0.0, 0.0), |s, (n, v)| (s.0 + v * angle(m, n).cos(), s.1 - v * angle(m, n).sin()));
+                        let (sin, cos) = (2.0 * std::f64::consts::PI * m as f64 * turned).sin_cos();
+                        let (re, im) = (sum.0 / AROUND as f64, sum.1 / AROUND as f64);
+                        (re * cos - im * sin, re * sin + im * cos)
+                    })
+                    .collect();
+                let square = g[0].0 * g[0].0 + 2.0 * g[1..].iter().map(|v| v.0 * v.0 + v.1 * v.1).sum::<f64>();
+                g.iter_mut().for_each(|v| *v = (v.0 / square.sqrt(), v.1 / square.sqrt()));
+                g.iter().flat_map(|v| [v.0, v.1]).collect()
+            }).collect()
+        }).collect()
+    })
+}
+
 /// How long what moves of a harmonic keeps (cycles; and up to which
 /// frequency, Hz): what moves is what lies between the lines (see
 /// `between`), so it keeps for less than a sixth of a cycle, which

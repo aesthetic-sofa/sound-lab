@@ -23,8 +23,8 @@ sources <points.txt> <microphone> <out.bin> [steps a sample: 8] [cycles: 16]
 places <engine file>
     the microphones there are for an engine.
 record <engine file> <folder> [steps a sample: 8] [microphone]...
-    a recording for the sound pipeline: every speed from under idle to the limiter in steps of 2 %, with the pedal up,
-    half down and down. A microphone is a place's number (see places), a recording's channel (a file), or two of them
+    a recording for the sound pipeline: every speed from under idle to the limiter in steps of 2 %, at no load,
+    half the torque it can give and all of it. A microphone is a place's number (see places), a recording's channel (a file), or two of them
     with a + between, which become one file's left and right. Left out: all the places. Each gives a sound file, a
     table of its cycles and a list that names both.
 ";

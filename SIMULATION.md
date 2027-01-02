@@ -35,9 +35,12 @@ move has its colour from these curves: on board and at the exhaust they are fitt
 *Ideal* has none of it: a metre from every source at once, in the open and flat, nothing from a recording. As loud as
 the sources truly are there the exhaust drowns the rest: mix them with the sources' levels.
 
-A lap follows a table of time, rpm and throttle. If it also has the engine's own torque and the most it could give there
-(`torque` and `max_torque`, as the laps in `data` have), the engine follows those instead: with the driver's pedal up it
-may be working hard to charge the battery, or not at all.
+A lap follows a table of time, rpm and throttle. If it also has what was asked of the engine, as a share of the torque it
+can give (`demand`, the car model's `powerunit.ice.normalised_demand`), the engine follows that instead: with the
+driver's pedal up it may be working hard, or not at all. (With `torque` and `max_torque` alone it follows those.) How far
+its throttles must open for a share of the torque is measured on the engine itself first, which takes some seconds. The
+lap it starts with is `data/session81_lap8.csv`, lap 8 of `81.dscope`, made by `tools/dscope_lap.js`: the pedal is up for
+22 % of it, and for 30 % of that nothing at all is asked of the engine.
 
 From the command line:
 
@@ -66,7 +69,7 @@ every harmonic, and dead. This one was that at first. What was added, and where 
 - **No two alike.** The primaries' lengths and the mixtures differ a little (`longer`, `richer`), and each cycle's burning
   from the last (`[uneven]`). The notes between the multiples of three are made of this: with equal pipes they are 20 to
   30 dB too weak.
-- **Off the pedal another engine** (`firing`, `late`, `misses` in `[fuel]`, `charge` in `[running]`): every second cylinder
+- **Off the pedal another engine** (`firing`, `late`, `misses` in `[fuel]`): every second cylinder
   fires, a little and 28 degrees late, so it is still burning when the valve opens; some firings fail.
 - **Bangs** (`[bangs]`): a charge that did not light may go off in the hot exhaust. On an upshift the sparks are cut, on a
   downshift the engine gives itself a burst of fuel (`blip`); both are known from how fast the revs change. The road
@@ -118,11 +121,13 @@ that is the recordings cannot say, for the broadcast evens out their loudness. T
 off the pedal than those made from recordings, by what the simulation has for it: 10 to 11 dB on board, 8 to 9 at the
 exhaust.
 
-How far the throttles stay open then (`charge`, 30 %) is the middle of what the simulator's own engine is asked for. In
+How much the engine works then is the lap's to say, not the engine's: nothing in its file keeps it under load. In
 five sessions of December 2026 (`powerunit.ice.normalised_demand`, pedal up) the median was some 0.8 under 7000 rpm, 0.5
-at 8500 to 10 000, 0.2 at 10 000 to 11 500 and nought above, and anything from nought to one at any speed. The player is
-told the engine's torque and picks its sound by that, so a bank need not know; but with nothing asked for, its engine is
-still the one at 30 %, a little too loud.
+at 8500 to 10 000, 0.2 at 10 000 to 11 500 and nought above, and anything from nought to one at any speed. A bank is
+therefore recorded at no load, half of the torque the engine can give and all of it, and the player picks by the demand,
+not by the driver's pedal. Three cylinders fire alone only under about a fifth of the torque. The recordings have that
+sound at every speed with the pedal up, and what was asked of those engines is not known. The one load an engine still
+gives itself is a downshift's `blip`, for a cycle or two.
 
 **As a listener would hear it.** Averages hide what makes an engine sound alive, so 99 measures were taken of each
 state of a lap (on the pedal, off it, at the lift and at shifts): noise between the notes and its pulsing, likeness of
@@ -148,6 +153,14 @@ deep at 3.4 kHz and nothing over 12 kHz, both the fitting's own mistakes. From 2
 the recordings. The same lap in 4 steps goes from 1.04 to 1.07 on board left, 1.07 to 1.11 right, and 0.95 to 1.02 at the
 exhaust: no nearer by these measures. Banks made before then have the hole.
 
+The table is also from before the engines lost their load with the pedal up and their noise was turned down. On the first
+45 s of lap 8 of `81.dscope`, which has both and much of its braking with nothing asked of the engine, the same measure
+gives the run straight from the engine 1.90 on board left and 1.90 at the exhaust, and its bank 1.75 and 1.97: further
+from the recordings than the table says, mostly because those, evened out by the broadcast, are as loud off the pedal as
+on it. Bank and run agree: within 1 dB on board at every steady load but 60 to 90 % (3 dB louder, where the run waits for
+its boost), 1 to 3 dB quieter at the exhaust under a third of the load, and peaks at downshifts of 1.33 and 1.34 of full
+throttle's mean on board, 1.16 and 1.62 at the exhaust.
+
 On a downshift it is mostly the bangs, sharper than in the recordings; at the lift, the loudness the broadcast evens out.
 Behind the exhaust, where nothing was fitted, the engine is further off than through a recording's channel: sharper, with
 less rumble under 250 Hz. Some of that is the microphone's own, wind and the broadcast's limiter; how much is not known.
@@ -167,8 +180,10 @@ less rumble under 250 Hz. Some of that is the microphone's own, wind and the bro
 - The pipes are one-dimensional: no cross modes in the plenum or the tailpipe, which begin near 3 kHz.
 - Live, a V10 or V8 without a turbine is brighter at full throttle and duller off it than in a run (see above).
 - No knock, no valve bounce, no gear whine; the last is the gearbox layer's.
-- The player gives each harmonic a wander of its own. So noise that swells with each pulse is steady in a bank, and single
-  bangs are lost: a lap rendered straight from the engine (*Make a run*) is rougher than the same lap from its bank.
+- A bank holds the engine as it is at steady speeds and loads, and besides that (simulated engines only; optional parts
+  of the file) how the noise swells with each pulse, single bangs in three cases (hardly any load, a downshift, an
+  upshift), and how a lift dies away while the turbocharger still turns. What else the engine remembers, such as boost
+  that is late when the load comes back, only a run straight from it has (*Make a run*).
 - The microphone files are made from recordings, so they stay in `data`, which is not published. Without them the window
   and the program have the places alone.
 

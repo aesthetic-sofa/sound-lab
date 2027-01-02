@@ -144,6 +144,7 @@ struct Layer {
     name: String,
     out: [f64; 2],
     engine: model::Engine,
+    more: bank::More,
 }
 
 /// The engine and the exhaust fitted to their lists of recordings, as a bank's layers; the recordings' rate; and how
@@ -163,8 +164,13 @@ fn layers(lists: [&str; 2], exhaust: f64, known: bool) -> std::io::Result<(Vec<L
             let templates = model::templates(&sources, rate, Some(c));
             let fit = model::fit(&templates, sources.len(), &|_| true, 0);
             let mut engine = model::Engine::new(&templates, &fit, rate, like.map(|k: usize| &engines[k].engine));
+            let mut more = bank::More::default();
             if known {
                 engine.exactly(&templates);
+                more.pulse = model::pulses(&sources[0], rate, c, &engine);
+                let beside = std::fs::read_to_string(list)?.lines().find(|l| !l.trim().is_empty() && !l.starts_with('#')).and_then(|l| l.split_whitespace().next().map(|p| format!("{p}.bangs.csv")));
+                more.after = beside.as_ref().and_then(|p| std::fs::read_to_string(p.replace(".bangs.csv", ".lifts.csv")).ok()).and_then(|t| bank::after(&t, c));
+                more.bangs = beside.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| bank::bangs(&t, c, rate));
             }
             if which == 1 && !known {
                 // (The exhaust at idle is a film's, whose level says nothing, and the layer is levelled:
@@ -186,7 +192,7 @@ fn layers(lists: [&str; 2], exhaust: f64, known: bool) -> std::io::Result<(Vec<L
             };
             eprintln!("{name}: tables {} full, {} part, {} off the pedal", engine.tables[0].len(), engine.tables[1].len(), engine.tables[2].len());
             powers[which] += engine.power_at(0.9 * engine.covers(0).map_or(12_000.0, |c| c.1), 0) / channels as f64;
-            engines.push(Layer { which, name, out, engine });
+            engines.push(Layer { which, name, out, engine, more });
             like.get_or_insert(engines.len() - 1);
         }
     }
@@ -198,15 +204,17 @@ fn written(layers: &[Layer], gains: [f64; 2], known: bool) -> Vec<String> {
     let drift = [(0.0, 0.6), (1.1, 1.4), (1.6, 1.4)];
     // (What a real recording hides of the sound off the pedal, for its loudness was evened out; a simulated one has it.)
     let unloaded = |u: model::Unloaded| if known { model::Unloaded { quiet: 0.0, rasp: 0.0, rumble: 0.0, dull: 0.0, swing: 0.0 } } else { u };
+    // (Nor does a simulated exhaust need bursts made up for it: it has bangs of its own.)
+    let bursts = if known { 0.0 } else { 1.0 };
     let lives = [
         model::Life { grit: 1.0, lasting: model::BETWEEN, off: 1.0, drift, spells: 0.7, rough: 0.55, dip: 0.5, shifts: true, whine: -200.0, wheel: 7.15,
             unloaded: unloaded(model::Unloaded { quiet: 2.0, rasp: 0.0, rumble: 6.0, dull: 0.5, swing: 0.0 }),
             brap: model::Brap { chance: 0.0, high: (5.0, 11.0), lasts: (0.02, 0.065), lead: 0.045, stray: 0.0 }, levelled: false, own_pedal: false },
         model::Life { grit: 1.0, lasting: model::BETWEEN, off: 1.0, drift, spells: 0.7, rough: 0.55, dip: 0.5, shifts: true, whine: -200.0, wheel: 7.15,
             unloaded: unloaded(model::Unloaded { quiet: 3.0, rasp: 0.0, rumble: 3.0, dull: 2.0, swing: 1.3 }),
-            brap: model::Brap { chance: 1.0, high: (3.5, 8.0), lasts: (0.02, 0.065), lead: 0.045, stray: 0.6 }, levelled: !known, own_pedal: true },
+            brap: model::Brap { chance: bursts, high: (3.5, 8.0), lasts: (0.02, 0.065), lead: 0.045, stray: 0.6 * bursts }, levelled: !known, own_pedal: true },
     ];
-    layers.iter().map(|l| bank::engine(&l.name, l.out.map(|v| gains[l.which] * v), &l.engine, &lives[l.which])).collect()
+    layers.iter().map(|l| bank::engine(&l.name, l.out.map(|v| gains[l.which] * v), &l.engine, &lives[l.which], &l.more)).collect()
 }
 
 /// The wind fitted to the recordings of a list (each line: recording, its cycles, its timing feed), a voice for

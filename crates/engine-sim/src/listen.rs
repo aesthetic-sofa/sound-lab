@@ -911,7 +911,7 @@ impl Listener {
                 jet.fill(0.0);
                 if k == 0 {
                     // (Of every cylinder alike: the noise of one alone would tick once a cycle.)
-                    let near = (self.near.iter().map(|v| v * v).sum::<f32>() / self.near.len().max(1) as f32).sqrt();
+                    let near = (self.near.iter().map(|v| v * v).sum::<f32>() / self.near.len().max(1) as f32).sqrt() * 10f32.powf(s.noise.burning as f32 / 20.0);
                     for noise in &grains {
                         jet.iter_mut().zip(noise).for_each(|(j, v)| *j += v * near);
                     }

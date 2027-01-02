@@ -75,7 +75,17 @@ idle = 4000
 limit = 13000
 # With the pedal up the recordings have the same harmonics as with it down (2 dB apart on board at the same speed), and
 # at the exhaust multiples of three lead by 15 dB: a whole bank goes on firing evenly, at every speed and under braking
-# too. So three cylinders do (`firing`), late, with the throttles this far open. How loud it is then the recordings do
-# not say, for the broadcast evens it out (see SIMULATION.md).
-charge = 30
+# too. So three cylinders do (`firing`), late, when little or nothing is asked of the engine; asked for more, all six do.
+# How loud it is then the recordings do not say, for the broadcast evens it out (see SIMULATION.md).
 blip = 60
+
+# Less noise than the recordings have between the notes, by choice: judged by ear, the constant hiss was too much.
+# (tools/microphones.py fits the channels with the usual numbers in place of these.)
+[noise]
+valves = 0.06
+intake = 0.06
+turbine = 0.04
+burning = -10
+
+[structure]
+gears = 0.1

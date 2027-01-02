@@ -174,6 +174,7 @@ spec! {
         turbine = 0.08, "", 0.0 to 0.4, "turbulence of the flow through the turbine";
         mouth = 0.03, "", 0.0 to 0.3, "turbulence the stream carries out of the tailpipe: the roar under the notes";
         airbox = 0.02, "", 0.0 to 0.3, "turbulence of the air the inlet draws in";
+        burning = 0.0, "dB", -60.0 to 20.0, "in a recording's channel: the noise that goes with the burning, against what was fitted to the recordings";
     }
     bangs: Bangs, "Bangs in the exhaust" {
         chance = 60.0, "%", 0.0 to 100.0, "how many of the charges that did not light go off in the hot exhaust";
@@ -198,7 +199,6 @@ spec! {
     running: Running, "Speeds" {
         idle = 4000.0, "rpm", 500.0 to 6000.0, "idling speed";
         limit = 13000.0, "rpm", 3000.0 to 22000.0, "the limiter cuts in here";
-        charge = 0.0, "%", 0.0 to 100.0, "pedal the engine keeps over its idling speed when the driver's is up, to charge a battery (0: none)";
         blip = 0.0, "%", 0.0 to 100.0, "pedal the engine gives itself at a downshift, to match the speeds";
         inertia = 0.02, "kg m2", 0.003 to 0.5, "crank, clutch and what turns with them out of gear";
     }

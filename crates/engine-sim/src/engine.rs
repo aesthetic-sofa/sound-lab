@@ -174,7 +174,7 @@ struct Bang {
 /// What the engine makes of what is wanted.
 #[derive(Clone, Copy)]
 struct Works {
-    /// The pedal it works at, which the driver's need not be.
+    /// The pedal it works at: at a downshift more than is asked for.
     want: Want,
     /// How far the driver's pedal is up, as the fuel sees it (0 to 1).
     up: f64,
@@ -223,6 +223,8 @@ pub struct Engine<T: Real = f64> {
     /// as at full load).
     bangs: Vec<Bang>,
     glow: f64,
+    /// A bang asked for (see `bang`): in which bank, how large.
+    due: Option<(usize, f64)>,
     dice: Dice,
     rattle: Dice,
     was: Was,
@@ -449,6 +451,7 @@ impl<T: Real> Engine<T> {
             idles: 0.002 * spec.plenum.idle,
             turn: 0.0,
             bangs: Vec::new(),
+            due: None,
             glow: 1.0,
             dice: Dice::new(seeds(900)),
             rattle: Dice::new(seed + 211),
@@ -527,14 +530,12 @@ impl<T: Real> Engine<T> {
                 pedal: from.pedal + (want.pedal - from.pedal) * along,
                 fuel: if cut { 0.0 } else { want.fuel },
             };
-            // (With the driver's pedal up the engine may still work, against a generator.)
-            let charge = 0.01 * self.spec.running.charge * (1.0 - self.slow(now.rpm));
             let helps = if blip { 0.01 * self.spec.running.blip } else { 0.0 };
             let up = (1.0 - now.pedal / 0.05).clamp(0.0, 1.0) * (1.0 - self.slow(now.rpm));
             // (A blip is every cylinder's, and as rough a moment as the exhaust ever has.)
             let fails = 0.01 * self.spec.fuel.misses * up * if blip { 3.0 } else { 1.0 };
             let up = if blip { 0.0 } else { up };
-            let worked = Works { want: Want { pedal: now.pedal.max(charge).max(helps), ..now }, up, fails };
+            let worked = Works { want: Want { pedal: now.pedal.max(helps), ..now }, up, fails };
             for j in 0..self.every {
                 let before = self.crank;
                 self.step(worked);
@@ -618,6 +619,13 @@ impl<T: Real> Engine<T> {
         (1.6 - (rpm / self.spec.running.idle - 1.0) * 2.0).clamp(0.0, 1.0)
     }
 
+    /// Have the next charge of a bank's (from 0) bang in the exhaust as if
+    /// it had not lit, `size` times as large as most, though it burns as
+    /// any other: what the bang alone adds can then be told.
+    pub fn bang(&mut self, bank: usize, size: f64) {
+        self.due = Some((bank, size));
+    }
+
     /// Be at a speed and pedal at once (the next `run` goes on from it).
     pub fn set(&mut self, want: Want) {
         self.last = want;
@@ -695,12 +703,14 @@ impl<T: Real> Engine<T> {
         };
         let uneven = 1.0 + (spec.uneven.idle - 1.0) * (1.0 - now.pedal).powi(2);
         let turn = std::cell::Cell::new(self.turn);
-        // (Full load heats the exhaust at once, near enough; off it the heat goes slowly.)
-        let heats = now.pedal.min(1.0);
+        // (Full load heats the exhaust at once, near enough; off it the heat goes slowly. It goes with what burns, of
+        // which a little pedal already makes much.)
+        let heats = now.pedal.clamp(0.0, 1.0).sqrt();
         self.glow += (heats - self.glow) * dt / if self.lightest < 1.0 { 0.02 } else if heats > self.glow { 0.15 } else { spec.bangs.cools };
         // Fuel let in that will not light: the sparks are cut, or with the pedal up a firing fails.
         // (The dice are thrown once a charge, whatever the steps: runs in coarse and in fine ones lose the same.)
         let lost = std::cell::Cell::new(None);
+        let held = std::cell::Cell::new(None);
         let dice = std::cell::RefCell::new(&mut self.dice);
         let asked = || {
             turn.set(turn.get() + firing);
@@ -712,6 +722,7 @@ impl<T: Real> Engine<T> {
             let has = ((least + (1.0 - least) * (now.pedal / 0.1).min(1.0)) / firing).min(1.0);
             let bangs = [dice.even(), (0.7 * dice.normal()).exp().min(2.5), dice.even()];
             lost.set((fires && (now.fuel <= 0.0 || !lights)).then_some((has, bangs)));
+            held.set(fires.then_some(has));
             let fires = fires && lights;
             Asked { fuel: if fires { (share / firing).min(1.0) } else { 0.0 }, most, uneven, late: spec.fuel.late * up }
         };
@@ -759,7 +770,12 @@ impl<T: Real> Engine<T> {
             runner.end(Side::Start, ft);
             gained = [gained[0] + ft.mass, gained[1] + ft.energy, gained[2] + ft.burnt];
             c.step(self.crank, dt, omega, fi, fe, spec, &asked);
-            if let Some((has, [_, size, later])) = lost.take().filter(|l| l.1[0] < 0.01 * spec.bangs.chance * self.glow) {
+            let asked_for = self.due.filter(|d| d.0 + 1 == spec.layout.bank[k]).and_then(|d| held.take().map(|has| (has, [0.0, d.1, 0.0])));
+            if asked_for.is_some() {
+                self.due = None;
+            }
+            held.set(None);
+            if let Some((has, [_, size, later])) = asked_for.or(lost.take().filter(|l| l.1[0] < 0.01 * spec.bangs.chance * self.glow)) {
                 // (As much fuel as a charge at this load has; it goes off as it comes out, or a little later. No two are
                 // alike: some are twice as strong as most, some half.)
                 let air = c.inside().p * c.space(angle) / (R * c.inside().t);
@@ -1018,13 +1034,14 @@ mod tests {
 
     #[test]
     fn charges_that_do_not_light_bang_while_the_exhaust_is_hot() {
-        let off = "charge = 30\n[fuel]\nfiring = 2\nmisses = 40\n[bangs]\nshare = 20\nchance = ";
+        let off = "[fuel]\nfiring = 2\nmisses = 40\n[bangs]\nshare = 20\nchance = ";
         let [quiet, loud] = ["0", "100"].map(|chance| {
             let mut e = engine(&format!("{off}{chance}\n"));
             held(&mut e, 8000.0, 1.0, 0.2);
             assert!(e.glow > 0.5, "{}", e.glow);
-            let soon = held(&mut e, 8000.0, 0.0, 0.3);
-            held(&mut e, 8000.0, 0.0, 3.0);
+            held(&mut e, 8000.0, 0.02, 0.05);
+            let soon = held(&mut e, 8000.0, 0.02, 0.3);
+            held(&mut e, 8000.0, 0.02, 3.0);
             assert!(e.glow < 0.4, "{}", e.glow);
             assert!(e.sound());
             sharpest(&soon)

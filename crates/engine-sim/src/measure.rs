@@ -113,6 +113,71 @@ pub fn beside(base: &Engine<f64>, spec: &Spec, want: Want, settle: f64, cycles: 
     (take, e.gauges)
 }
 
+/// How far down the pedal must be for an engine to give a share of the
+/// torque it can: its load, from none (driven round, 0) to the most at
+/// that speed (1). A throttle half open gives far more than half.
+pub struct Loads {
+    speeds: Vec<f64>,
+    /// At each speed, the load at each of `PEDALS`.
+    loads: Vec<[f64; PEDALS.len()]>,
+}
+
+const PEDALS: [f64; 9] = [0.0, 0.03, 0.06, 0.1, 0.16, 0.25, 0.4, 0.65, 1.0];
+
+impl Loads {
+    /// From the engine itself, run in coarse steps.
+    pub fn new(spec: &Spec) -> Self {
+        let (from, to) = (1.1 * spec.running.idle, 0.97 * spec.running.limit);
+        let speeds: Vec<f64> = (0..6).map(|k| from * (to / from).powf(k as f64 / 5.0)).collect();
+        let wants: Vec<Want> = speeds.iter().flat_map(|rpm| PEDALS.iter().map(|pedal| Want { rpm: *rpm, pedal: *pedal, fuel: 1.0 })).collect();
+        let torques = each(&wants, hands(), |want| {
+            quick();
+            let mut e = Engine::<f32>::new(spec, 1, 1);
+            e.set(*want);
+            e.hasten(true);
+            e.run((0.4 * RATE) as usize, *want, &mut Take::default());
+            let cycles = 12;
+            (0..cycles).map(|_| { e.run((120.0 / want.rpm * RATE) as usize, *want, &mut Take::default()); e.gauges.torque }).sum::<f64>() / cycles as f64
+        });
+        let loads = torques
+            .chunks(PEDALS.len())
+            .map(|t| {
+                let (least, most) = (t[0], t.iter().copied().fold(t[0] + 1e-6, f64::max));
+                let mut so_far = 0.0f64;
+                std::array::from_fn(|k| {
+                    so_far = so_far.max((t[k] - least) / (most - least));
+                    if k + 1 == PEDALS.len() { 1.0 } else { so_far.min(1.0) }
+                })
+            })
+            .collect();
+        Self { speeds, loads }
+    }
+
+    /// Both ways the same: between two speeds on the line between what each says.
+    fn between(&self, rpm: f64, at: impl Fn(&[f64; PEDALS.len()]) -> f64) -> f64 {
+        let hi = self.speeds.partition_point(|s| *s <= rpm).clamp(1, self.speeds.len() - 1);
+        let x = ((rpm / self.speeds[hi - 1]).ln() / (self.speeds[hi] / self.speeds[hi - 1]).ln()).clamp(0.0, 1.0);
+        let line: [f64; PEDALS.len()] = std::array::from_fn(|k| self.loads[hi - 1][k] + (self.loads[hi][k] - self.loads[hi - 1][k]) * x);
+        at(&line)
+    }
+
+    /// The pedal for a load.
+    pub fn pedal(&self, rpm: f64, load: f64) -> f64 {
+        self.between(rpm, |l| {
+            let hi = l.partition_point(|v| *v < load).clamp(1, l.len() - 1);
+            PEDALS[hi - 1] + (PEDALS[hi] - PEDALS[hi - 1]) * ((load - l[hi - 1]) / (l[hi] - l[hi - 1]).max(1e-9)).clamp(0.0, 1.0)
+        })
+    }
+
+    /// The load a pedal gives.
+    pub fn load(&self, rpm: f64, pedal: f64) -> f64 {
+        self.between(rpm, |l| {
+            let hi = PEDALS.partition_point(|v| *v < pedal).clamp(1, l.len() - 1);
+            l[hi - 1] + (l[hi] - l[hi - 1]) * ((pedal - PEDALS[hi - 1]) / (PEDALS[hi] - PEDALS[hi - 1])).clamp(0.0, 1.0)
+        })
+    }
+}
+
 /// Do many things at once: `work` for each of `items`, as many at a time
 /// as `hands`, in order when they are done.
 pub fn each<I: Sync, O: Send>(items: &[I], hands: usize, work: impl Fn(&I) -> O + Sync) -> Vec<O> {
@@ -187,17 +252,19 @@ mod tests {
         assert!(apart(other, same) > 0.05, "{other:?} {same:?}");
         assert!(apart(other, alone) < 0.3 * apart(same, alone), "{other:?} {alone:?} {same:?}");
     }
+
     #[test]
-    fn an_engine_that_charges_works_on_with_the_pedal_up() {
-        let text = "name = a\n[layout]\nfires = 0 360\n[block]\nbore = 80\nstroke = 60\n[running]\nidle = 2000\nlimit = 9000\ncharge = ";
-        let torque = |charge: &str, rpm: f64, pedal: f64| {
-            let spec = Spec::read(&format!("{text}{charge}\n")).expect("an engine");
-            steady::<f64>(&spec, 1, Want { rpm, pedal, fuel: 1.0 }, 0.4, 9, 1).1.torque
-        };
-        let (none, some) = (torque("0", 7000.0, 0.0), torque("40", 7000.0, 0.0));
-        assert!(none < 0.0 && some > 0.0, "{none} {some}");
-        // (As with that pedal; and at idle it idles.)
-        assert!((some / torque("0", 7000.0, 0.4) - 1.0).abs() < 0.05);
-        assert!((torque("40", 2000.0, 0.0) - torque("0", 2000.0, 0.0)).abs() < 1e-9);
+    fn a_load_is_the_share_of_torque_it_says() {
+        let spec = Spec::read("name = a\n[layout]\nfires = 0 360\n[block]\nbore = 80\nstroke = 60\n[running]\nidle = 2000\nlimit = 9000").expect("an engine");
+        let loads = Loads::new(&spec);
+        let torque = |pedal: f64| steady::<f64>(&spec, 2, Want { rpm: 6500.0, pedal, fuel: 1.0 }, 0.4, 9, 1).1.torque;
+        let (least, most) = (torque(0.0), torque(1.0));
+        assert!(least < 0.0);
+        for load in [0.0, 0.3, 0.6, 1.0] {
+            let pedal = loads.pedal(6500.0, load);
+            let share = (torque(pedal) - least) / (most - least);
+            assert!((share - load).abs() < 0.08, "{load}: {share} at pedal {pedal}");
+            assert!((loads.load(6500.0, pedal) - load).abs() < 0.01);
+        }
     }
 }

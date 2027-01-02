@@ -8,6 +8,7 @@ use crate::view::{harmonics, orders, picture, spectrogram, Reference, OURS, THEI
 use eframe::egui::{self, vec2, Color32, RichText, Ui};
 use engine_sim::engine::{Want, RATE};
 use engine_sim::listen::{Mic, SOURCES};
+use engine_sim::measure::Loads;
 use engine_sim::record::stretch;
 use engine_sim::render::Course;
 use engine_sim::spec::{Spec, FIELDS, SECTIONS};
@@ -31,7 +32,7 @@ const WAYS: [(Way, &str, &str); 5] = [
     (Way::Free, "Rev freely", "Out of gear: the engine's own torque turns it. Hold the space bar for full pedal"),
     (Way::Sweep, "Sweep", "From idle to the limiter on full pedal and back with the pedal up"),
     (Way::Gears, "Through the gears", "Pulls away and shifts up through six gears"),
-    (Way::Lap, "Lap", "Follows a table of time, rpm and throttle, or the engine's own torque if it has that, such as data/imola_lap.csv"),
+    (Way::Lap, "Lap", "Follows a table of time, rpm and throttle, or the engine's own demand if it has that, such as data/session81_lap8.csv"),
 ];
 
 pub struct App {
@@ -75,6 +76,8 @@ pub struct App {
     lap: String,
     part: [f64; 2],
     along: Option<Arc<Course>>,
+    /// A lap as this engine is to follow it, being found aside.
+    laid: Arc<Mutex<Option<Arc<Course>>>>,
 
     references: Vec<Reference>,
     reference: usize,
@@ -186,9 +189,10 @@ impl App {
             way: Way::Held,
             pedal: 1.0,
             sweep: 10.0,
-            lap: "data/imola_lap.csv".into(),
+            lap: "data/session81_lap8.csv".into(),
             part: [0.0, 30.0],
             along: None,
+            laid: Arc::default(),
             references,
             reference: 0,
             ours: None,
@@ -281,10 +285,22 @@ impl App {
     /// Lay the course again after what it is made of has changed.
     fn lay(&mut self) {
         self.along = None;
+        // (What is still being found for another course finds nobody.)
+        self.laid = Arc::default();
         // (What the engine does of its own may be another: see `pass`.)
         self.settled = false;
         if matches!(self.way, Way::Sweep | Way::Gears | Way::Lap) {
             match self.course() {
+                // (What the engine gives at each pedal takes some seconds to find.)
+                Ok(c) if c.told => {
+                    let (spec, slot) = (self.spec.clone(), self.laid.clone());
+                    std::thread::spawn(move || {
+                        let found = Arc::new(c.laid(|| Loads::new(&spec)));
+                        if let Ok(mut slot) = slot.lock() {
+                            *slot = Some(found);
+                        }
+                    });
+                }
                 Ok(c) => self.along = Some(Arc::new(c)),
                 Err(e) => self.said = e,
             }
@@ -293,6 +309,9 @@ impl App {
 
     /// Hand the live engine what is set.
     fn pass(&mut self) {
+        if let Some(found) = self.laid.lock().ok().and_then(|mut l| l.take()) {
+            self.along = Some(found);
+        }
         if let Some(level) = self.level.lock().ok().and_then(|mut l| l.take()) {
             self.scale = 0.16 / level;
         }
@@ -317,11 +336,8 @@ impl App {
             self.settled = true;
             let mut spec = self.spec.clone();
             if self.way == Way::Free {
-                // (Out of gear nothing holds the engine against what it does for a battery, and nothing shifts
-                // down when its revs leap: it would race.)
-                (spec.running.charge, spec.running.blip) = (0.0, 0.0);
-            } else if let Some(a) = &self.along {
-                spec = a.engine(&spec);
+                // (Out of gear nothing shifts down when its revs leap: it would race.)
+                spec.running.blip = 0.0;
             }
             c.spec = Arc::new(spec);
         }

@@ -76,5 +76,4 @@ misses = 3
 [running]
 idle = 4000
 limit = 13500
-charge = 15
 blip = 60

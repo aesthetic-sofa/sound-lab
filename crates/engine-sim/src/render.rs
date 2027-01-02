@@ -10,7 +10,7 @@
 
 use crate::engine::{Engine, Take, Want, RATE};
 use crate::listen::{Listener, Mic};
-use crate::measure::{each, hands, quick};
+use crate::measure::{each, hands, quick, Loads};
 use crate::record::Progress;
 use crate::spec::Spec;
 use std::sync::atomic::Ordering;
@@ -21,9 +21,8 @@ use std::sync::{mpsc, Mutex};
 #[derive(Clone, Debug, Default)]
 pub struct Course {
     pub points: Vec<(f64, f64, f64)>,
-    /// The pedals are what the engine itself was asked for, and not the
-    /// driver's: with the driver's up it may work all the same, to charge
-    /// the battery, or not.
+    /// The pedals are the engine's load instead, as the lap had it: what
+    /// share of the torque it can give it was asked for (see `laid`).
     pub told: bool,
 }
 
@@ -80,14 +79,17 @@ impl Course {
 
     /// Read a table whose columns are the time (s), the speed (rpm) and the
     /// pedal (0 to 100), under a line that names them. If it has the
-    /// engine's own `torque` and the most it could give there (`max_torque`)
-    /// too, its share of that stands for the pedal, from the least of the lap
-    /// (driven, burning nothing) up. Whatever else it has is left. The laps of
-    /// the sound pipeline are such tables.
+    /// engine's `demand` (0 to 1, the car model's own
+    /// `powerunit.ice.normalised_demand`), that stands for the pedal; if not
+    /// that but its `torque` and the most it could give there
+    /// (`max_torque`), its share of that, from the least of the lap (driven,
+    /// burning nothing) up, which is nearly the same. Whatever else it has is
+    /// left.
     pub fn read(text: &str) -> Result<Self, String> {
         let mut points: Vec<(f64, f64, f64)> = Vec::new();
         let named = |name: &str| text.lines().next().and_then(|l| l.split(',').position(|v| v.trim() == name));
-        let own = named("torque").zip(named("max_torque"));
+        let (own, demand) = (named("torque").zip(named("max_torque")), named("demand"));
+        let mut demands: Vec<f64> = Vec::new();
         let mut torques: Vec<(f64, f64)> = Vec::new();
         for (k, line) in text.lines().enumerate().skip(1).filter(|l| !l.1.trim().is_empty()) {
             let v: Vec<f64> = line.split(',').map(|v| v.trim().parse().unwrap_or(f64::NAN)).collect();
@@ -99,11 +101,16 @@ impl Course {
                 return Err(format!("line {}: the time does not go on", k + 1));
             }
             points.push((t, rpm, (0.01 * pedal).clamp(0.0, 1.0)));
+            demands.extend(demand.and_then(|k| v.get(k)).filter(|v| v.is_finite()));
             torques.extend(own.and_then(|(is, most)| Some((*v.get(is)?, *v.get(most)?))));
         }
         let first = points.first().ok_or("no times in it")?.0;
         points.iter_mut().for_each(|p| p.0 -= first);
         let least = torques.iter().map(|t| t.0).fold(0.0, f64::min);
+        if demands.len() == points.len() {
+            points.iter_mut().zip(&demands).for_each(|(p, d)| p.2 = d.clamp(0.0, 1.0));
+            return Ok(Self { points, told: true });
+        }
         let told = torques.len() == points.len() && torques.iter().all(|t| t.0.is_finite() && t.1 > least);
         if told {
             points.iter_mut().zip(&torques).for_each(|(p, t)| p.2 = ((t.0 - least) / (t.1 - least)).clamp(0.0, 1.0));
@@ -131,14 +138,13 @@ impl Course {
         Self { points, told: self.told }
     }
 
-    /// The engine as it is to be run along it: one told what it is asked for
-    /// does nothing more of its own with the pedal up.
-    pub fn engine(&self, spec: &Spec) -> Spec {
-        let mut spec = spec.clone();
-        if self.told {
-            spec.running.charge = 0.0;
+    /// With the pedal an engine needs for each load in it, if it has loads.
+    pub fn laid(&self, loads: impl FnOnce() -> Loads) -> Self {
+        if !self.told {
+            return self.clone();
         }
-        spec
+        let loads = loads();
+        Self { points: self.points.iter().map(|p| (p.0, p.1, loads.pedal(p.1, p.2))).collect(), told: false }
     }
 }
 
@@ -152,7 +158,7 @@ const SEAM: usize = 1;
 /// Run the engine along a course, `every` steps a sample. Nothing, if it
 /// was stopped.
 pub fn run(spec: &Spec, course: &Course, every: usize, progress: &Progress) -> Option<Take> {
-    let spec = &course.engine(spec);
+    let course = &course.laid(|| Loads::new(spec));
     let beats = ((course.seconds() * RATE) as usize / BEAT).max(1);
     let pieces = beats.div_ceil(PIECE);
     progress.of.store(pieces, Ordering::Relaxed);
@@ -284,11 +290,15 @@ mod tests {
         let c = Course::read(lap).expect("a lap");
         assert!(c.told);
         assert_eq!(c.points.iter().map(|p| p.2).collect::<Vec<_>>(), [1.0, 0.5, 0.0]);
-        // (And does nothing of its own beyond it.)
-        let mut spec = Spec::read("name = a\n[layout]\nfires = 0 360\n[block]\nbore = 80\nstroke = 60\n[running]\nidle = 2000\nlimit = 12000").expect("an engine");
-        spec.running.charge = 30.0;
-        assert_eq!((c.engine(&spec).running.charge, c.part(0.5, 1.5).told), (0.0, true));
+        assert!(c.part(0.5, 1.5).told);
+        // (The car model's own word for it comes first.)
+        let c = Course::read("t,rpm,throttle,torque,max_torque,demand\n0,9000,0,300,300,0.25\n1,9000,0,300,300,0\n").expect("a lap");
+        assert!(c.told && c.points[0].2 == 0.25 && c.points[1].2 == 0.0);
+        // A quarter of the torque takes less than a quarter of the pedal.
+        let spec = Spec::read("name = a\n[layout]\nfires = 0 360\n[block]\nbore = 80\nstroke = 60\n[running]\nidle = 2000\nlimit = 12000").expect("an engine");
+        let laid = c.laid(|| Loads::new(&spec));
+        assert!(!laid.told && laid.points[0].2 > 0.02 && laid.points[0].2 < 0.25 && laid.points[1].2 == 0.0, "{:?}", laid.points);
         let c = Course::read("t,rpm,throttle\n0,9000,100\n1,9000,20\n").expect("a lap");
-        assert!(!c.told && c.points[1].2 == 0.2 && c.engine(&spec).running.charge == 30.0);
+        assert!(!c.told && c.points[1].2 == 0.2 && c.laid(|| unreachable!()).points == c.points);
     }
 }

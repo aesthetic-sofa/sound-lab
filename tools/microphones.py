@@ -89,6 +89,19 @@ def simulate(engine, points, folder, *more):
     return a[..., 0] + 1j * a[..., 1], a[..., 2]
 
 
+def usual(engine, folder):
+    """The engine with the usual noise in place of its own: what a file has less of by choice is no recording's."""
+    path, section, kept = os.path.join(folder, 'engine.txt'), '', []
+    for line in open(engine, encoding='utf8'):
+        bare = line.split('#')[0].strip()
+        section = bare.strip('[]') if bare.startswith('[') else section
+        if not (section == 'noise' and '=' in bare or section == 'structure' and bare.replace(' ', '').startswith('gears=')):
+            kept.append(line)
+    with open(path, 'w', encoding='utf8') as out:
+        out.writelines(kept)
+    return path
+
+
 class Channel:
     """The harmonics of a channel, at the points asked for, as rows: what was recorded and what each part of the mix
     has to do with it. The mix, in dB but for the last: the fine response, each source's own, each cylinder's share."""
@@ -318,6 +331,7 @@ def main():
     # (Slow part-throttle points are left out: the recordings that have them are of other kinds.)
     points = sorted({p for r in channels.values() for p in r if p[1] in PEDALS and speed(p[0]) > 7200})
     with tempfile.TemporaryDirectory() as folder:
+        engine = usual(engine, folder)
         lines, _ = simulate(engine, points, folder)
         size = scales(lines)
         pulse = np.zeros_like(lines)
