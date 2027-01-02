@@ -9,8 +9,10 @@
 # cylinder's blows through the structure, each by a smooth response of its own, and all by one fine response (16 points
 # an octave: what stands about a microphone makes notches 20 dB deep and a few per cent wide). Fitted on every other
 # 2 % step of speed, judged on those between, from 100 to 3300 Hz. Over that, and for the noise between the
-# lines, third octaves are matched at full quality. The references have no phases: over how many milliseconds a
-# channel spreads what it hears (20 at most; 7 if nothing is said) is judged by how peaked the recordings are.
+# lines, third octaves are matched at full quality. From 2 to 3.4 kHz, where the noise counts as much as the lines, all
+# of it together is then laid on the recordings' at every point of the response. The references have no phases: over how
+# many milliseconds a channel spreads what it hears (20 at most; 7 if nothing is said) is judged by how peaked the
+# recordings are.
 #
 # Each channel is also fitted with no engine at all: one pulse a cycle in place of the sources. A channel where that does
 # as well says nothing of whether the simulated engine is right, only what the channel does to it.
@@ -254,10 +256,28 @@ def finish(name, path, spread, channel, mix, recorded, points, lines_scale, engi
             gain = np.exp(np.median(np.log(line[strong] / heard[strong])))
             heard = np.where(fs[j] < 3300, heard, (abs(lines[j]) ** 2).sum(0))
             for b in NOISE:
-                m = (fs[j] > b / 1.14) & (fs[j] < b * 1.14)
+                # (The references end near 12 kHz: what they do not have is not silence.)
+                m = (fs[j] > b / 1.14) & (fs[j] < b * 1.14) & held[j]
                 if m.any() and fs[j][-1] > b:
                     out.setdefault(b, []).append([line[m].sum() / gain, moves[m].sum() / gain, heard[m].sum(), noise[j, 1, m].sum(), noise[j, 3, m].sum(), noise[j][[0, 2, 4]][:, m].sum()])
         return {b: np.exp(np.median(np.log(np.maximum(v, 1e-30)), 0)) for b, v in out.items()}
+
+    held = np.stack([(recorded[p][0] + recorded[p][1]) > 1e-12 * recorded[p][0].max() for p in some])
+    upper = np.where((f > 2000) & (f <= OVER[0]))[0]
+
+    def whole(lines, noise):
+        """How far all that is simulated lies over all that is recorded (dB) about each of those points."""
+        out = {h: [] for h in upper}
+        for j, p in enumerate(some):
+            real, ours = recorded[p][0] + recorded[p][1], abs(lines[j].sum(0)) ** 2 + noise[j].sum(0)
+            w = (fs[j] > 200) & (fs[j] < 2000)
+            for h in upper:
+                # (Half way to the next on each side, and no less than 3 %.)
+                lo, hi = min(np.sqrt(f[h] * f[h - 1]), f[h] / 1.03), max(np.sqrt(f[h] * f[h + 1]), f[h] * 1.03)
+                m = (fs[j] > lo) & (fs[j] < hi) & held[j]
+                if m.any():
+                    out[h].append(10 * np.log10(ours[m].sum() / ours[w].sum() * real[w].sum() / real[m].sum()))
+        return {h: np.median(v) for h, v in out.items() if len(v) >= 3}
 
     with open(path, 'w', encoding='utf8') as out:
         out.write(text(name, r, near, spread))
@@ -271,13 +291,17 @@ def finish(name, path, spread, channel, mix, recorded, points, lines_scale, engi
                 r['noise'][1][j] = r['noise'][1][max(j - 1, 0)]
                 continue
             rl, rn, sl, grain, turbo, other = now[b]
-            if b >= 3150:  # (All lines together, and no further than their own noise allows.)
+            if b > 3400:  # (All lines together, and no further than their own noise allows; 10 dB under all there is they do not matter.)
                 h = len(f) - len(OVER) + np.argmin(abs(OVER - b))
-                more = 0.7 * np.clip(min(10 * np.log10(rl / sl), 10 * np.log10(0.5 * (rl + rn) / (sl + other))), -6, 6)
+                more = 0.7 * np.clip(min(10 * np.log10(max(rl, 0.1 * (rl + rn)) / sl), 10 * np.log10(0.5 * (rl + rn) / (sl + other))), -6, 6)
                 for s in ('exhaust', 'structure', 'inlet'):
                     r[s][1][h] += more
             r['turbo'][1] -= np.exp(-(np.log(f / b) / 0.2) ** 2) * np.clip(10 * np.log10(turbo / (0.25 * rn)), 0, 6)
             r['noise'][1][j] += 0.8 * np.clip(10 * np.log10(max(rn - other - min(turbo, 0.25 * rn), 0.03 * rn) / grain), -10, 10)
+        d = at() - first
+        for h, over in whole(lines * 10 ** (d / 20), noise * 10 ** (d / 10)).items():
+            for s in ('exhaust', 'structure', 'inlet'):
+                r[s][1][h] -= 0.5 * np.clip(over, -6, 6)
     with open(path, 'w', encoding='utf8') as out:
         out.write(text(name, r, near, spread))
     now = bands(*simulate(engine, some, folder, path))

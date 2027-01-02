@@ -143,6 +143,11 @@ with 1 the edge of it, the mean distance is:
 The real ones on board are the middle of twelve recordings, each left out of the spread in its turn; the worst is at
 0.84. At the exhaust there are two, and only one of them has full throttle, so that spread is poorly known.
 
+These were measured before the channels were fitted again on 2 January 2027. Until then all three had a hole 12 to 15 dB
+deep at 3.4 kHz and nothing over 12 kHz, both the fitting's own mistakes. From 2 to 11 kHz they now lie within 3 dB of
+the recordings. The same lap in 4 steps goes from 1.04 to 1.07 on board left, 1.07 to 1.11 right, and 0.95 to 1.02 at the
+exhaust: no nearer by these measures. Banks made before then have the hole.
+
 On a downshift it is mostly the bangs, sharper than in the recordings; at the lift, the loudness the broadcast evens out.
 Behind the exhaust, where nothing was fitted, the engine is further off than through a recording's channel: sharper, with
 less rumble under 250 Hz. Some of that is the microphone's own, wind and the broadcast's limiter; how much is not known.
