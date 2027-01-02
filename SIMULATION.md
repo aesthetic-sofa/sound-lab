@@ -32,6 +32,8 @@ computed already. The `[noise]` numbers are the engine's, and a run must be made
 stands and one curve for all. Draw over a curve to change it; *Smoother* evens out a ringing. *Save as* writes it to
 `data/microphones`, under a new name as a microphone of its own. Much of the noise that stands still while the revs
 move has its colour from these curves: on board and at the exhaust they are fitted to recordings, ringing and all.
+*Ideal* has none of it: a metre from every source at once, in the open and flat, nothing from a recording. As loud as
+the sources truly are there the exhaust drowns the rest: mix them with the sources' levels.
 
 A lap follows a table of time, rpm and throttle. If it also has the engine's own torque and the most it could give there
 (`torque` and `max_torque`, as the laps in `data` have), the engine follows those instead: with the driver's pedal up it

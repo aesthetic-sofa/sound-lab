@@ -230,6 +230,11 @@ impl App {
                 "load" => app.bring(),
                 "bank" => app.record(&cc.egui_ctx),
                 "mics" => app.desk.open = true,
+                "ideal" => {
+                    if let Some(k) = app.mic("Ideal") {
+                        (app.ears, app.desk.mic) = ([k, k], k);
+                    }
+                }
                 _ => {}
             }
             app.lay();

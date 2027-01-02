@@ -143,6 +143,8 @@ impl Desk {
                 }
                 ui.checkbox(&mut self.alike, "Change all alike").on_hover_text("What is drawn or moved here goes for the other curves too: for what the microphone does to everything, such as a ringing");
             });
+        } else if m.ideal {
+            ui.label("A metre from every source at once, in the open: no bodywork, no ground, no recording's colour. Mix it with the sources' levels above.");
         } else {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Stands");

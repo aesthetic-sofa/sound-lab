@@ -69,6 +69,10 @@ pub struct Mic {
     pub response: Vec<(f64, f64)>,
     /// A recording's channel instead of a place.
     pub fitted: Option<Fitted>,
+    /// No place either: a metre from every source at once, half way
+    /// between ahead of it and beside it, with nothing about that sends
+    /// sound back, shades it or takes any of it.
+    pub ideal: bool,
 }
 
 /// What a recording's channel makes of the engine, where nobody knows its
@@ -102,7 +106,17 @@ impl Default for Fitted {
 
 impl Mic {
     fn new(name: &str, at: [f64; 3], ground: f64) -> Self {
-        Self { name: name.into(), at, ground, gains: [0.0; SOURCES.len()], response: Vec::new(), fitted: None }
+        Self { name: name.into(), at, ground, gains: [0.0; SOURCES.len()], response: Vec::new(), fitted: None, ideal: false }
+    }
+
+    /// How far it is from a source (m).
+    fn from(&self, source: Place) -> f64 {
+        if self.ideal { 1.0 } else { apart(source.at, self.at) }
+    }
+
+    /// The angle (rad) at which it lies from where a source faces.
+    fn angle(&self, source: Place) -> f64 {
+        if self.ideal { std::f64::consts::FRAC_PI_4 } else { source.angle(self.at) }
     }
 
     /// The places worth listening from, for an engine laid out so.
@@ -114,6 +128,7 @@ impl Mic {
             Mic::new("Behind the exhaust", [p.tail_x - 0.9, p.tail_y + 0.6, p.tail_z + 0.35], 0.6),
             Mic::new("Beside the tailpipe's end", [p.tail_x + 0.1, p.tail_y + 0.14, p.tail_z + 0.05], 0.0),
             Mic::new("Trackside", [p.tail_x + 1.0, 8.0, 1.5], 0.9),
+            Mic { ideal: true, ..Mic::new("Ideal", [0.0; 3], 0.0) },
         ]
     }
 
@@ -121,7 +136,8 @@ impl Mic {
     /// for each source `exhaust = 100:-3 200:-1.5 ...` (Hz:dB; a source
     /// left out is not heard), and `nearer = 1 0.8 ...`, one a cylinder.
     /// A file with `at = forwards left up` (m) is a place instead, with
-    /// `ground` and one `response` to all it hears.
+    /// `ground` and one `response` to all it hears; one with `ideal = 1`
+    /// is the ideal one, with such a response.
     pub fn read(text: &str) -> Result<Mic, String> {
         let mut mic = Mic::new("", [0.0; 3], 0.0);
         let mut fitted = Fitted::default();
@@ -144,6 +160,9 @@ impl Mic {
                 let at = value.split_whitespace().map(number).collect::<Result<Vec<f64>, _>>()?;
                 mic.at = at.try_into().map_err(|_| format!("line {}: a place needs three numbers", k + 1))?;
                 place = true;
+            } else if key == "ideal" {
+                mic.ideal = number(value)? != 0.0;
+                place |= mic.ideal;
             } else if key == "ground" {
                 mic.ground = number(value)?.clamp(0.0, 1.0);
             } else if key == "nearer" {
@@ -171,7 +190,7 @@ impl Mic {
         let points = |p: &[(f64, f64)]| p.iter().map(|(f, db)| format!("{}:{}", (f * 10.0).round() / 10.0, (db * 100.0).round() / 100.0)).collect::<Vec<_>>().join(" ");
         let mut out = format!("name = {}\n", self.name);
         let Some(f) = &self.fitted else {
-            out += &format!("at = {} {} {}\nground = {}\n", self.at[0], self.at[1], self.at[2], self.ground);
+            out += &if self.ideal { "ideal = 1\n".to_string() } else { format!("at = {} {} {}\nground = {}\n", self.at[0], self.at[1], self.at[2], self.ground) };
             if !self.response.is_empty() {
                 out += &format!("response = {}\n", points(&self.response));
             }
@@ -425,13 +444,13 @@ fn way(spec: &Spec, from: Place, mic: &Mic, throws: bool, taps: usize, dull: &[(
     let p = &spec.place;
     let edge = [p.cover_x, 0.0, p.cover_z];
     let ray = |from: Place, back: f64| {
-        let r = apart(from.at, mic.at);
+        let r = mic.from(from);
         // (As close as it stands, it is no closer than the opening is wide.)
         let near = (r * r + 0.5 * from.radius * from.radius).sqrt();
-        let angle = from.angle(mic.at);
+        let angle = mic.angle(from);
         // The body's highest point between them: how far over or under the straight way it lies.
         let (lo, hi) = (from.at[0].min(mic.at[0]), from.at[0].max(mic.at[0]));
-        let longer = if p.cover_z > 0.0 && edge[0] > lo + 0.05 && edge[0] < hi - 0.05 && mic.at[1].abs() < 1.5 {
+        let longer = if !mic.ideal && p.cover_z > 0.0 && edge[0] > lo + 0.05 && edge[0] < hi - 0.05 && mic.at[1].abs() < 1.5 {
             let along = (edge[0] - from.at[0]) / (mic.at[0] - from.at[0]);
             let height = from.at[2] + along * (mic.at[2] - from.at[2]);
             let over = edge[2] - height;
@@ -448,14 +467,14 @@ fn way(spec: &Spec, from: Place, mic: &Mic, throws: bool, taps: usize, dull: &[(
             let shade = longer.map_or(1.0, |l| shade(f, l));
             let ground = if back < 1.0 { back / (1.0 + (f / 4000.0).powi(2)).sqrt() } else { 1.0 };
             let edge = 1.0 / (1.0 + (f / 22_000.0).powi(16)).sqrt();
-            thrown * shade * ground * edge * 10f64.powf(-air(f) * r / 20.0) / (4.0 * std::f64::consts::PI * near)
+            thrown * shade * ground * edge * if mic.ideal { 1.0 } else { 10f64.powf(-air(f) * r / 20.0) } / (4.0 * std::f64::consts::PI * near)
         };
         (gain, r)
     };
     let own = |f: f64| respond(&mic.response, f) * respond(dull, f);
     let (straight, r) = ray(from, 1.0);
     let mut out = least(|f| straight(f) * own(f), taps);
-    if mic.ground > 0.0 {
+    if mic.ground > 0.0 && !mic.ideal {
         let image = Place { at: [from.at[0], from.at[1], -from.at[2]], ..from };
         let (mirrored, far) = ray(image, mic.ground.min(0.999));
         let second = least(|f| mirrored(f) * own(f), taps);
@@ -691,7 +710,7 @@ impl Listener {
         let block = Place { at: [p.block_x, 0.0, p.block_z], faces: 0.0, radius: 0.5 };
         let taps = 768;
         let all: Vec<Place> = places.iter().copied().chain([inlet, block]).collect();
-        let first = all.iter().map(|s| apart(s.at, mic.at) / C * RATE).fold(f64::MAX, f64::min);
+        let first = all.iter().map(|s| mic.from(*s) / C * RATE).fold(f64::MAX, f64::min);
         let fitted = mic.fitted.as_ref();
         // (Each source of each channel comes by ways of its own; the same ones every time.)
         let named = fitted.map(|f| &f.ways).filter(|w| !w.is_empty()).unwrap_or(&mic.name);
@@ -717,7 +736,7 @@ impl Listener {
                     return [Run::new(heard(f, 0, 1.0, dull)), Run::new(vec![0.0]), Run::new(heard(f, 1, 1.0, &[])), Run::new(vec![0.0]), Run::new(vec![0.0]), Run::new(hiss)];
                 }
                 let tone = path(*s, true, dull);
-                let push = (s.angle(mic.at).cos() / C) as f32;
+                let push = (mic.angle(*s).cos() / C) as f32;
                 let thrust = tone.iter().map(|v| v * push).collect();
                 // (The jet's roar is made behind the end; of its pattern the half is taken.)
                 let bare = path(*s, false, &[]);
@@ -965,6 +984,27 @@ mod tests {
         let place = Mic::read("name = c\nat = 1 -0.5 2\nground = 0.6\nresponse = 100:0 1000:-6").expect("a place");
         assert!(place.fitted.is_none() && place.at == [1.0, -0.5, 2.0]);
         assert_eq!(Mic::read(&place.write()), Ok(place));
+        let ideal = Mic::read("name = d\nideal = 1").expect("the ideal one");
+        assert!(ideal.ideal && ideal.fitted.is_none());
+        assert_eq!(Mic::read(&ideal.write()), Ok(ideal));
+    }
+
+    #[test]
+    fn the_ideal_microphone_colours_nothing_and_does_not_care_where_things_are() {
+        let spec = Spec::read("name = a\n[layout]\nfires = 0 360\n[block]\nbore = 80\nstroke = 60\n[running]\nlimit = 9000").expect("an engine");
+        let ideal = Mic::places(&spec).pop().expect("places");
+        assert!(ideal.ideal);
+        // A source that throws alike all about: as loud at a metre at every frequency, and at once.
+        let from = Place { at: [1.0, 0.2, 0.3], faces: 0.0, radius: 0.0 };
+        let (taps, late) = way(&spec, from, &ideal, false, 768, &[]);
+        let mut x: Vec<Turn> = (0..1024).map(|k| Turn(taps.get(k).map_or(0.0, |v| *v as f64), 0.0)).collect();
+        fourier(&mut x, false);
+        for (k, v) in x.iter().enumerate().skip(1).take((16_000.0 / RATE * 1024.0) as usize) {
+            let db = 20.0 * (v.size() * 4.0 * std::f64::consts::PI).log10();
+            assert!(db.abs() < 0.1, "{db:.2} dB at {:.0} Hz", k as f64 * RATE / 1024.0);
+        }
+        let there = way(&spec, Place { at: [-3.0, 1.0, 0.9], ..from }, &ideal, false, 768, &[]);
+        assert!(there.0 == taps && there.1 == late);
     }
 
     #[test]
